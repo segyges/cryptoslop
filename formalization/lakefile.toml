@@ -1,0 +1,126 @@
+name = "classiquant"
+version = "0.3.0"
+defaultTargets = [
+  "0_Prelude",
+  "1_RSA_Axioms", "2_RSA_Heuristics", "3_RSA",
+  "4_G1_NFS_Axioms", "5_G1_NFS_Heuristics", "6_G1_NFS_Relations",
+  "7_Factory_Heuristics", "8_Batch_Factory_Factoring",
+  "9_Reductions_Axioms", "10_Factoring_Reductions",
+  "11_MNT4_Axioms", "12_MNT4_Heuristics", "13_MNT4_753_Collapse",
+  "14_DLP_Floors_Axioms", "15_DLP_Floors_Heuristics", "16_BN254_DSA_MODP_Floors",
+  "17_Walls_Axioms", "18_Factoring_Walls",
+  "19_ExtECDLP_Axioms", "20_ExtECDLP_Unconditional",
+  "21_ExtECDLP_Heuristics", "22_ExtECDLP_Collapses",
+  "23_ClassGroup_Axioms", "24_ClassGroup_Heuristics", "25_ClassGroup_DLP",
+  "26_ECC_Axioms", "27_ECC_Heuristics", "28_Standard_And_Binary_ECC",
+  "29_UniversalRSA_Heuristics", "30_Universal_TwoPhase_RSA",
+  "31_Physical_And_Sub120_Heuristics", "32_General_Sub120_And_Physical",
+  "33_VerifyAll"
+]
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.33.1"
+
+[[lean_lib]]
+name = "0_Prelude"
+
+[[lean_lib]]
+name = "1_RSA_Axioms"
+
+[[lean_lib]]
+name = "2_RSA_Heuristics"
+
+[[lean_lib]]
+name = "3_RSA"
+
+[[lean_lib]]
+name = "4_G1_NFS_Axioms"
+
+[[lean_lib]]
+name = "5_G1_NFS_Heuristics"
+
+[[lean_lib]]
+name = "6_G1_NFS_Relations"
+
+[[lean_lib]]
+name = "7_Factory_Heuristics"
+
+[[lean_lib]]
+name = "8_Batch_Factory_Factoring"
+
+[[lean_lib]]
+name = "9_Reductions_Axioms"
+
+[[lean_lib]]
+name = "10_Factoring_Reductions"
+
+[[lean_lib]]
+name = "11_MNT4_Axioms"
+
+[[lean_lib]]
+name = "12_MNT4_Heuristics"
+
+[[lean_lib]]
+name = "13_MNT4_753_Collapse"
+
+[[lean_lib]]
+name = "14_DLP_Floors_Axioms"
+
+[[lean_lib]]
+name = "15_DLP_Floors_Heuristics"
+
+[[lean_lib]]
+name = "16_BN254_DSA_MODP_Floors"
+
+[[lean_lib]]
+name = "17_Walls_Axioms"
+
+[[lean_lib]]
+name = "18_Factoring_Walls"
+
+[[lean_lib]]
+name = "19_ExtECDLP_Axioms"
+
+[[lean_lib]]
+name = "20_ExtECDLP_Unconditional"
+
+[[lean_lib]]
+name = "21_ExtECDLP_Heuristics"
+
+[[lean_lib]]
+name = "22_ExtECDLP_Collapses"
+
+[[lean_lib]]
+name = "23_ClassGroup_Axioms"
+
+[[lean_lib]]
+name = "24_ClassGroup_Heuristics"
+
+[[lean_lib]]
+name = "25_ClassGroup_DLP"
+
+[[lean_lib]]
+name = "26_ECC_Axioms"
+
+[[lean_lib]]
+name = "27_ECC_Heuristics"
+
+[[lean_lib]]
+name = "28_Standard_And_Binary_ECC"
+
+[[lean_lib]]
+name = "29_UniversalRSA_Heuristics"
+
+[[lean_lib]]
+name = "30_Universal_TwoPhase_RSA"
+
+[[lean_lib]]
+name = "31_Physical_And_Sub120_Heuristics"
+
+[[lean_lib]]
+name = "32_General_Sub120_And_Physical"
+
+[[lean_lib]]
+name = "33_VerifyAll"

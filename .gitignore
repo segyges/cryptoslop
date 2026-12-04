@@ -1,0 +1,19 @@
+# Ignore everything by default
+*
+
+# Traverse subdirectories
+!*/
+
+# Allowlisted text/source extensions & single config files
+!*.lean
+!*.py
+!*.md
+!*.toml
+!*.json
+!*.sh
+!.gitignore
+!formalization/lean-toolchain
+
+# Never track Lake build/package cache
+formalization/.lake/
+formalization/.lake/**
