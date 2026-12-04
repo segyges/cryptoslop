@@ -1,0 +1,7 @@
+name = "rsa_argument"
+version = "0.1.0"
+defaultTargets = ["RSAArgument"]
+
+[[lean_lib]]
+name = "RSAArgument"
+roots = ["«0_Prelude»", "«1_RSA»", "«2_VerifyAll»"]
