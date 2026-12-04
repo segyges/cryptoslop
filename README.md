@@ -65,6 +65,16 @@ The [v2 RSA audit](./formalization-v2/README.md) follows the arithmetic in studi
 
 Start with the [status index](./CURRENT_STATUS.md) for a scheme, then open its numbered study for the derivation and limitations. The [synthesis log](./SYNTHESIS.md) tracks revisions. The [working theorem base](./AXIOMS.md) and [heuristics inventory](./HEURISTICS_VS_PROVEN_LITERATURE.md) document the premises behind the claims.
 
+## Gate-level RSA-2048 proof (`formalization-v3`)
+
+[`formalization-v3`](./formalization-v3/README.md) is a standalone Lean 4 project (`leanprover/lean4:v4.30.0-rc2`, zero external dependencies, zero `axiom` or `sorry` declarations) that proves the RSA-2048 GNFS bit-operation bound from an explicit 1-bit Boolean and full-adder gate monad rather than assuming component cost numbers.
+
+- **Counted in gates, not assumed.** The constructor of `Costed α` in [`1_CostModel.lean`](./formalization-v3/1_CostModel.lean) is `private`, so every bit operation in polynomial selection, mod-30 wheel sieving, 4-bit unary counters, $\mathbb{F}_2$ Block Wiedemann with recursive Karatsuba–Thomé `lingen`, modular exponentiation, and Euclidean factor extraction ([`2_GNFS.lean`](./formalization-v3/2_GNFS.lean)) is accumulated from primitive 1-bit gates.
+- **Explicit mathematical hypotheses ([`3_Assumptions.lean`](./formalization-v3/3_Assumptions.lean)).** No cost numbers appear in the hypotheses:
+  - **Without filtering ($\le 2^{101}$ bit operations):** [`rsa2048_factoring_unfiltered_2_pow_101`](./formalization-v3/4_MainTheorem.lean) skips Structured Gaussian Elimination, proves even-cardinality $\mathbb{F}_2$-kernel existence unconditionally, and recovers a prime factor $d \in \{p, q\}$ of $N = pq$ assuming only degree-6 polynomial norm smoothness at $\ell = 51$ and square-root non-triviality.
+  - **With SGE filtering ($\le 2^{98}$ idealized; $\le 2^{98.7}$ yield-penalized):** [`rsa2048_factoring_idealized_2_pow_98`](./formalization-v3/4_MainTheorem.lean) and [`rsa2048_factoring_yield_penalized_2_pow_98_7`](./formalization-v3/4_MainTheorem.lean) add SGE matrix compression to prove `ops ≤ 2 ^ 98` and `ops ^ 10 ≤ 2 ^ 987`.
+- **CRT reduction of square-root non-triviality ([`5_SqrtNontriviality.lean`](./formalization-v3/5_SqrtNontriviality.lean)).** Proves rational squareness unconditionally from even prime exponents and shows that mod-$p$ vs. mod-$q$ square-root sign discrepancy is an exact $\mathbb{F}_2$-linear homomorphism on the 64-dimensional Block Wiedemann kernel: either $0\%$ or $50\%$ ($2^{63}$ of $2^{64}$) of kernel vectors split $N$, reducing `NontrivialSqrtHypothesis` to non-degeneracy of the kernel basis (`KernelCRTNonDegenerate`).
+
 [s94]: ./94-sublinear-spectral-sparse-fft-and-tree-sieving/OUTPUT.md
 [s104]: ./104-twophase-breaking-stage1-ecm-online-dlp/OUTPUT.md
 [s105]: ./105-twophase-extension-ecdlp-gls-edwards-and-pairing-g2/OUTPUT.md
