@@ -1,0 +1,18 @@
+name = "formalization-v3"
+version = "0.1.0"
+defaultTargets = ["1_CostModel", "2_GNFS", "3_Assumptions", "4_MainTheorem", "5_SqrtNontriviality"]
+
+[[lean_lib]]
+name = "1_CostModel"
+
+[[lean_lib]]
+name = "2_GNFS"
+
+[[lean_lib]]
+name = "3_Assumptions"
+
+[[lean_lib]]
+name = "4_MainTheorem"
+
+[[lean_lib]]
+name = "5_SqrtNontriviality"
