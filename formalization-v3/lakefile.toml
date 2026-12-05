@@ -1,12 +1,29 @@
 name = "formalization-v3"
 version = "0.1.0"
-defaultTargets = ["1_CostModel", "2_GNFS", "3_Assumptions", "4_MainTheorem", "5_SqrtNontriviality"]
+defaultTargets = ["1_CostModel", "2_GNFS", "2b_Sieve", "2c_LinAlg", "2d_Sqrt", "3_Assumptions", "4_MainTheorem", "5_SqrtNontriviality", "Verify"]
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.30.0-rc2"
 
 [[lean_lib]]
 name = "1_CostModel"
 
 [[lean_lib]]
 name = "2_GNFS"
+
+[[lean_lib]]
+name = "2b_Sieve"
+
+[[lean_lib]]
+name = "2c_LinAlg"
+
+[[lean_lib]]
+name = "2d_Sqrt"
 
 [[lean_lib]]
 name = "3_Assumptions"
@@ -16,3 +33,6 @@ name = "4_MainTheorem"
 
 [[lean_lib]]
 name = "5_SqrtNontriviality"
+
+[[lean_lib]]
+name = "Verify"

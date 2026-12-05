@@ -1,39 +1,43 @@
-import «2_GNFS»
+import «2d_Sqrt»
 
 /-!
-# `3_Assumptions` — The Three Human-Readable Mathematical Hypotheses for GNFS on RSA-2048
+# `3_Assumptions` — Transparent GNFS Mathematical Heuristics & Textbook Completeness (`formalization-v3`)
 
-This file states the RSA-2048 factoring target and the **only three assumptions** used by our
-end-to-end RSA-2048 theorem in `4_MainTheorem.lean`.
+This single file collects **every** unproved assumption used by the end-to-end RSA-2048 GNFS
+theorems in `4_MainTheorem.lean`, `5_SqrtNontriviality.lean`, and `Verify.lean`.
 
-**Strict Non-Cheating Discipline:**
-- Zero `axiom` declarations anywhere in the project.
-- **Zero bit-operation or hardware cost numbers** appear in any assumption below: every bit
-  operation is incurred and bounded unconditionally by the gate-level `Costed` implementations in
-  `1_CostModel.lean` and `2_GNFS.lean`.
-- Every assumption is a pure mathematical property of an RSA-2048 modulus `N`'s degree-6 GNFS
-  polynomial norms, relation hypergraph, and square-root congruence:
-  1. `SmoothnessHypothesis`: the special-`q` sieve region yields distinct `(B, L)`-semismooth
-     coprime pairs `(a, b)`, with factor-base hit counts and survivor counts bounded by their
-     prime-harmonic / Dickman densities.
-  2. `FilteringCompressionHypothesis`: singleton/merge SGE pruning compresses the relation
-     hypergraph to a sparse `𝔽₂` matrix of dimension `D` and average row weight `≤ 200` admitting
-     an even-weight kernel dependency.
-  3. `NontrivialSqrtHypothesis`: the dependency's rational product is an integer square `U^2`, its
-     algebraic product is a square `Γ(y)^2 mod f̂(y)`, and the induced modular square roots satisfy
-     `X ≢ ±Y (mod N)`.
+### Strict Honesty & Separation Discipline
+1. **Zero `axiom` or `sorry` declarations** anywhere in the repository.
+2. **Zero bit-operation or gate-count assumptions:** all gate bounds (`≤ 2^98`, `ops^10 ≤ 2^987`,
+   and `≤ 2^101`) are proved **100% unconditionally** in `4_MainTheorem.lean` for arbitrary
+   `nBits : Bits`.
+3. **Facts proved unconditionally in Lean (NOT assumed here):**
+   - Base-`2^292` polynomial identity `∑ f_i m^i = N` and unconditional irreducibility of `f̂(y)`
+     over `ℚ` and `𝔽₂` (`selectIrredPolyCosted_spec`, `mathlibHatPoly_irreducible_rat`,
+     `evalF_ne_zero_of_irred`).
+   - Pass-2 relation validity (`sieveBoxRelationsCosted_valid`).
+   - Even cardinality `2 * h` (`h ≥ 1`) and exact integer rational squareness
+     `∏ G(a_i, b_i) = U^2` for any zero-parity `𝔽₂` dependency (`even_dep_and_rat_square_of_zero_parity`).
+   - Modular evaluation of `X mod N`, `Y mod N`, `X^2 ≡ Y^2 (mod N)`, and `gcd(|X - Y|, N)`
+     factor extraction (`gnfs_square_congruence_direct`, `extractFactorW_spec`).
+4. **Assumptions cleanly separated into two categories:**
+   - **Category I (`OpenGNFSHeuristics`):** Standard open number-theoretic heuristics of GNFS
+     (Dickman/Murphy `(B, L)`-smoothness yield in the sieve box, SGE sparse compression when
+     enabled, Adleman 64-character algebraic squareness in `ℤ[y]/(f̂(y))`, and CRT square-root
+     sign split `X ≢ ±Y (mod N)`).
+   - **Category II (`TextbookSubroutineCompleteness`):** Standard textbook algorithm convergence
+     (Wiedemann `𝔽₂` Krylov recurrence finding a non-zero dependency when the smooth system is
+     overdetermined, and `2`-adic Newton/Hensel lifting converging to `±Γ(y)` when `Π ≡ Γ^2 mod f̂`).
 -/
 
 namespace V3.Assumptions
 
+set_option exponentiation.threshold 4096
+
 open V3.CostModel
 open V3.GNFS
 
-/-! ## 1. RSA-2048 Modulus & Semismoothness Definitions -/
-
-/-- Textbook primality over `Nat`: `p ≥ 2` and the only divisors of `p` are `1` and `p`. -/
-def IsPrime (p : Nat) : Prop :=
-  2 ≤ p ∧ ∀ d : Nat, d ∣ p → d = 1 ∨ d = p
+export V3.GNFS (IsPrime)
 
 /-- Product of a list of natural numbers. -/
 def natListProd : List Nat → Nat
@@ -48,8 +52,59 @@ structure IsRSA2048Modulus (N : Nat) : Prop where
   lower_2047 : 2 ^ 2047 ≤ N
   upper_2048 : N < 2 ^ 2048
 
-/-- A positive integer `n` is `(B, L, k)`-semismooth if `n` factors into a `B`-smooth part times a
-product of at most `k` prime factors in `(B, L]`. -/
+theorem rsa2048_gt_one {N : Nat} (hRSA : IsRSA2048Modulus N) : 1 < N := by
+  have h1 : 1 < 2 ^ 2047 := Nat.one_lt_pow (by decide) (by decide)
+  exact Nat.lt_of_lt_of_le h1 hRSA.lower_2047
+
+theorem rsa2048_odd {N : Nat} (hRSA : IsRSA2048Modulus N) : N % 2 = 1 := by
+  rcases hRSA.semiprime with ⟨p, q, hp, hq, _, hp_lo, _, hN_pq⟩
+  have h2_lt_p : 2 < p :=
+    Nat.lt_trans (Nat.pow_lt_pow_right (by decide) (by decide) : 2 ^ 1 < 2 ^ 1023) hp_lo
+  have h2_lt_q : 2 < q := by omega
+  have hprime2 : IsPrime 2 := ⟨le_refl 2, fun d hd => by
+    have := Nat.le_of_dvd (by decide) hd
+    have := Nat.pos_of_dvd_of_pos hd (by decide)
+    omega⟩
+  by_contra hnot
+  have h2_dvd_N : 2 ∣ N := Nat.dvd_of_mod_eq_zero (by omega)
+  rw [hN_pq] at h2_dvd_N
+  rcases IsPrime.dvd_mul hprime2 h2_dvd_N with h2p | h2q
+  · rcases hp.2 2 h2p with h | h <;> omega
+  · rcases hq.2 2 h2q with h | h <;> omega
+
+theorem unpackSelectedCoeffs {N : Nat}
+    {coeffs : Bits × Bits × Bits × Bits × Bits × Bits × Bits}
+    (hex : ∃ f0 f1 f2 f3 f4 f5 f6 : Bits,
+      coeffs = (f0, f1, f2, f3, f4, f5, f6) ∧
+      0 < ofBits f6 ∧
+      ofBits f0 < 2 ^ 296 ∧ ofBits f1 < 2 ^ 296 ∧ ofBits f2 < 2 ^ 296 ∧
+      ofBits f3 < 2 ^ 296 ∧ ofBits f4 < 2 ^ 296 ∧ ofBits f5 < 2 ^ 296 ∧
+      ofBits f6 < 2 ^ 296 ∧
+      ofBits f0 % 2 = 1 ∧ ofBits f1 % 2 = 0 ∧ ofBits f2 % 2 = 0 ∧
+      ofBits f3 % 2 = 0 ∧ ofBits f4 % 2 = 0 ∧ ofBits f5 % 2 = 1 ∧
+      ofBits f6 % 2 = 1 ∧
+      ofBits f0 + rsaEvenBaseM * (ofBits f1 + rsaEvenBaseM * (ofBits f2 + rsaEvenBaseM * (ofBits f3 +
+        rsaEvenBaseM * (ofBits f4 + rsaEvenBaseM * (ofBits f5 + rsaEvenBaseM * ofBits f6))))) = N) :
+    0 < ofBits coeffs.2.2.2.2.2.2 ∧
+    ofBits coeffs.2.2.2.2.2.2 < 2 ^ 296 ∧
+    ofBits coeffs.1 % 2 = 1 ∧ ofBits coeffs.2.1 % 2 = 0 ∧ ofBits coeffs.2.2.1 % 2 = 0 ∧
+    ofBits coeffs.2.2.2.1 % 2 = 0 ∧ ofBits coeffs.2.2.2.2.1 % 2 = 0 ∧
+    ofBits coeffs.2.2.2.2.2.1 % 2 = 1 ∧ ofBits coeffs.2.2.2.2.2.2 % 2 = 1 ∧
+    ofBits coeffs.1 + rsaEvenBaseM * (ofBits coeffs.2.1 + rsaEvenBaseM * (ofBits coeffs.2.2.1 +
+      rsaEvenBaseM * (ofBits coeffs.2.2.2.1 + rsaEvenBaseM * (ofBits coeffs.2.2.2.2.1 +
+        rsaEvenBaseM * (ofBits coeffs.2.2.2.2.2.1 + rsaEvenBaseM * ofBits coeffs.2.2.2.2.2.2))))) = N := by
+  rcases hex with ⟨f0, f1, f2, f3, f4, f5, f6, rfl, hpos, _, _, _, _, _, _, hlt,
+    hp0, hp1, hp2, hp3, hp4, hp5, hp6, hsum⟩
+  exact ⟨hpos, hlt, hp0, hp1, hp2, hp3, hp4, hp5, hp6, hsum⟩
+
+/-- Canonical parity-adjusted base-`2^292` polynomial pair `P : GNFSPolyPair N` selected from `N`. -/
+def canonicalPolyPair (N : Nat) (hRSA : IsRSA2048Modulus N) : GNFSPolyPair N :=
+  have hunp := unpackSelectedCoeffs
+    ((selectIrredPolyCosted_spec N rfl hRSA.lower_2047 hRSA.upper_2048 (rsa2048_odd hRSA)).2)
+  polyPairOfSelected N rsaEvenBaseM (selectIrredPolyCosted (toBits 2048 N)).val
+    hunp.1 hunp.2.2.2.2.2.2.2.2.2
+
+/-- `(B, L, k)`-semismoothness over `Nat`: `n > 0` factors into a `B`-smooth part times `≤ k` primes in `(B, L]`. -/
 def IsKSemismooth (B L k n : Nat) : Prop :=
   0 < n ∧ ∃ (smoothPart : Nat) (largePrimes : List Nat),
     n = smoothPart * natListProd largePrimes ∧
@@ -57,135 +112,156 @@ def IsKSemismooth (B L k n : Nat) : Prop :=
     largePrimes.length ≤ k ∧
     (∀ q ∈ largePrimes, IsPrime q ∧ B < q ∧ q ≤ L)
 
-/-- Standard RSA-2048 GNFS factor-base bound `B = 2^48` and large-prime bound `L = 2^56`. -/
-abbrev rsaFBound : Nat := 2 ^ 48
-abbrev rsaLPBound : Nat := 2 ^ 56
-
-/-- A coprime lattice pair `(a, b)` (`b > 0`, `gcd(|a|, b) = 1`) is a valid `(B, L)` GNFS relation
-for polynomial pair `P` if `|G(a, b)|` is `(B, L, 3)`-semismooth and `|F(a, b)|` is
-`(B, L, 5)`-semismooth (4 large primes after dividing out the special-`q` prime). -/
-structure IsGNFSRelation {N : Nat} (P : GNFSPolyPair N) (B L : Nat) (ab : Int × Int) : Prop where
-  b_pos    : 0 < ab.2
+/-- Pure mathematical `(B, L)`-semismooth coprime GNFS relation predicate in the sieve box. -/
+structure IsBoxSmoothRelation {N : Nat} (P : GNFSPolyPair N)
+    (B L halfW H : Nat) (ab : Int × Int) : Prop where
+  a_bound  : ab.1.natAbs < halfW
+  b_pos    : 1 ≤ ab.2
+  b_bound  : ab.2 ≤ (H : Int)
   coprime  : Nat.gcd ab.1.natAbs ab.2.natAbs = 1
-  rat_semi : IsKSemismooth B L 3 (evalG P ab.1 ab.2).natAbs
-  alg_semi : IsKSemismooth B L 5 (evalF P ab.1 ab.2).natAbs
+  rat_semi : IsKSemismooth B L 1 (evalG P ab.1 ab.2).natAbs
+  alg_semi : IsKSemismooth B L 1 (evalF P ab.1 ab.2).natAbs
 
-/-! ## 2. Sieve Witness Data & Assumption 1: Polynomial Norm Smoothness -/
+/-! ## 1. Concrete Public-Input Tuning Regimes -/
 
-/-- Concrete data trace of the special-`q` lattice sieve on `P : GNFSPolyPair N` tiled by
-`numWheelBlocks` `30 × 30` mod-30 wheel blocks (`rawCells = 900 * numWheelBlocks`,
-`admCells = wheel30AdmissibleCount * numWheelBlocks`):
-- `hitStream`: stream of `(offset, stride, isBand2)` factor-base prime hits across sub-tiles,
-- `cellReplayHits`: per-cell `Surv1` 1-bit replay flags,
-- `survivors`: two-sided candidate norm cofactors reaching exact division splitting,
-- `initPairs`: special-`q` × factor-base root-initialization pairs (`0` in idealized zero-init mode),
-- `relations`: discovered distinct coprime `(B, L)`-semismooth GNFS relations,
-- `rawMatrixRows`: raw `𝔽₂` exponent-parity rows of `relations` prior to SGE pruning. -/
-structure SieveExecutionData (N : Nat) (P : GNFSPolyPair N) where
-  numWheelBlocks : Nat
-  hitStream      : List (Bits × Bits × Bool)
-  cellReplayHits : List (List Bool)
-  survivors      : List (Bits × Bits)
-  initPairs      : List (Bits × Bits)
-  relations      : List (Int × Int)
-  rawMatrixRows  : List (List Nat)
+structure GNFSRegimeParams where
+  fbPow       : Nat
+  lpPow       : Nat
+  halfWBlocks : Nat
+  hBlocks     : Nat
+  maxRels     : Nat
+  useSGE      : Bool
+  maxDim      : Nat
+  sqrtDepth   : Nat
 
-/-- Raw lattice-box cell count `900 * numWheelBlocks`. -/
-def SieveExecutionData.rawCells {N : Nat} {P : GNFSPolyPair N} (S : SieveExecutionData N P) : Nat :=
-  900 * S.numWheelBlocks
+/-- Regime 1: Idealized RSA-2048 operating point (`≤ 2^98` gates). -/
+def idealizedParams : GNFSRegimeParams where
+  fbPow       := 48
+  lpPow       := 80
+  halfWBlocks := 2 ^ 40
+  hBlocks     := 5004000000000
+  maxRels     := 13000000000000
+  useSGE      := true
+  maxDim      := 13000000000000
+  sqrtDepth   := 52
 
-/-- Mod-30 wheel-admissible cell count `wheel30AdmissibleCount * numWheelBlocks` (`576 * numWheelBlocks`). -/
-def SieveExecutionData.admCells {N : Nat} {P : GNFSPolyPair N} (S : SieveExecutionData N P) : Nat :=
-  wheel30AdmissibleCount * S.numWheelBlocks
+/-- Regime 2: Yield-penalized RSA-2048 operating point (`ops^10 ≤ 2^987`, i.e., `≤ 2^98.7` gates). -/
+def yieldPenalizedParams : GNFSRegimeParams where
+  fbPow       := 48
+  lpPow       := 80
+  halfWBlocks := 2 ^ 40
+  hBlocks     := 6855000000000
+  maxRels     := 18000000000000
+  useSGE      := true
+  maxDim      := 18000000000000
+  sqrtDepth   := 52
 
-/-- **Theorem (Not Assumed):** By our kernel-checked `wheel30AdmissibleCount_eq = 576`,
-`admCells = (16 * rawCells) / 25` holds unconditionally for every `SieveExecutionData`. -/
-theorem SieveExecutionData.admCells_eq_wheel_density {N : Nat} {P : GNFSPolyPair N}
-    (S : SieveExecutionData N P) :
-    S.admCells = (16 * S.rawCells) / 25 := by
-  unfold SieveExecutionData.admCells SieveExecutionData.rawCells
-  rw [wheel30AdmissibleCount_eq]
-  omega
+/-- Regime 3: SGE-free unfiltered RSA-2048 operating point (`≤ 2^101` gates, `useSGE = false`). -/
+def unfilteredParams : GNFSRegimeParams where
+  fbPow       := 49
+  lpPow       := 49
+  halfWBlocks := 2 ^ 42
+  hBlocks     := 6793000000000
+  maxRels     := 35000000000000
+  useSGE      := false
+  maxDim      := 35000000000000
+  sqrtDepth   := 53
 
-/-- **Assumption 1 (`SmoothnessHypothesis`):**
-For `N`'s degree-6 GNFS polynomial pair `P`, sieving a special-`q` lattice region of raw volume
-`rawCells ≤ maxRawCells` (with `maxInitPairs` root-initialization steps) yields `relations` such
-that:
-1. Every `(a, b) ∈ relations` is a genuine `(2^48, 2^56)`-semismooth coprime GNFS relation of `P`.
-2. Total Band-1/Band-2 prime hits across admissible cells satisfy Mertens' prime-harmonic bound
-   (`hitStream.length ≤ 2 * admCells`), `Surv1` replay checks average `≤ 2` per admissible cell,
-   and two-sided threshold survivors reaching exact division are at most `admCells / 2^21`.
-3. `relations` has at most `2^51` rows with `≤ 24` prime/character columns per raw row. -/
-structure SmoothnessHypothesis {N : Nat} (P : GNFSPolyPair N)
-    (S : SieveExecutionData N P) (maxRawCells maxInitPairs : Nat) : Prop where
-  raw_vol_le      : S.rawCells ≤ maxRawCells
-  all_valid_rels  : ∀ r ∈ S.relations, IsGNFSRelation P rsaFBound rsaLPBound r
-  hits_mertens_le : S.hitStream.length ≤ 2 * S.admCells
-  replay_cells_eq : S.cellReplayHits.length = S.admCells
-  replay_hits_le  : (S.cellReplayHits.map List.length).sum ≤ 2 * S.admCells
-  survivors_le    : S.survivors.length ≤ S.admCells / 2 ^ 21
-  init_pairs_le   : S.initPairs.length ≤ maxInitPairs
-  raw_nnz_le      : (S.rawMatrixRows.map List.length).sum ≤ 24 * (2 ^ 51)
+/-! ## 2. Category I (`OpenGNFSHeuristics`) vs. Category II (`TextbookSubroutineCompleteness`) -/
 
-/-- `𝔽₂` parity vector of length `numCols` for row `i` of `S.rawMatrixRows`: bit `c` is `true` iff
-column `c` appears an odd number of times in row `i`. -/
-def SieveExecutionData.rowParityVec {N : Nat} {P : GNFSPolyPair N}
-    (S : SieveExecutionData N P) (numCols i : Nat) : List Bool :=
-  (List.range numCols).map fun c => decide (((S.rawMatrixRows.getD i []).count c) % 2 = 1)
+/-- Bounded Cauchy coefficient predicate `|g_j| < 2^(w - 1)` for a degree-`< 6` polynomial `Gamma : ZPoly`. -/
+def BoundedDeg5ZPoly (w : Nat) (Gamma : ZPoly) : Prop :=
+  ∃ g0 g1 g2 g3 g4 g5 : Int,
+    Gamma = [g0, g1, g2, g3, g4, g5] ∧
+    g0.natAbs < 2 ^ (w - 1) ∧ g1.natAbs < 2 ^ (w - 1) ∧ g2.natAbs < 2 ^ (w - 1) ∧
+    g3.natAbs < 2 ^ (w - 1) ∧ g4.natAbs < 2 ^ (w - 1) ∧ g5.natAbs < 2 ^ (w - 1)
 
-/-- **Unfiltered Smoothness Hypothesis (`UnfilteredSmoothnessHypothesis`, `ℓ = 51` SGE-Free Point):**
-Used by the two-assumption companion theorem `rsa2048_factoring_unfiltered_2_pow_101`, which drops
-`FilteringCompressionHypothesis` completely and runs Block Wiedemann directly on the raw relation
-matrix `S.rawMatrixRows`:
-- Factor-base / large-prime bound shifted down to `2^51` (`rawCells ≤ 5.43 × 2^93 ≈ 2^95.44`,
-  `initPairs ≤ 2^93 / 64`).
-- `numCols + 2 ≤ S.relations.length` and `S.rawMatrixRows.length = S.relations.length` (at least 2
-  more relations than `𝔽₂` prime/character columns, so `2_GNFS.exists_even_zero_xorSum` **proves
-  unconditionally** that an even-cardinality `𝔽₂` kernel dependency of `S.rawMatrixRows` exists!).
-- Raw matrix has `numRows ≤ maxRawDim` (`1.3 × 10^14 ≈ 2^46.88`) and unfiltered average row weight
-  `≤ 32` (`nnz ≤ 32 * numRows`, vs. `200` after SGE). -/
-structure UnfilteredSmoothnessHypothesis {N : Nat} (P : GNFSPolyPair N)
-    (S : SieveExecutionData N P) (numCols maxRawCells maxInitPairs maxRawDim : Nat) : Prop where
-  raw_vol_le      : S.rawCells ≤ maxRawCells
-  all_valid_rels  : ∀ r ∈ S.relations, IsGNFSRelation P rsaFBound (2 ^ 51) r
-  raw_rows_eq     : S.rawMatrixRows.length = S.relations.length
-  excess_rels     : numCols + 2 ≤ S.relations.length
-  hits_mertens_le : S.hitStream.length ≤ 2 * S.admCells
-  replay_cells_eq : S.cellReplayHits.length = S.admCells
-  replay_hits_le  : (S.cellReplayHits.map List.length).sum ≤ 2 * S.admCells
-  survivors_le    : S.survivors.length ≤ S.admCells / 2 ^ 21
-  init_pairs_le   : S.initPairs.length ≤ maxInitPairs
-  raw_dim_le      : S.rawMatrixRows.length ≤ maxRawDim
-  raw_weight_le   : (S.rawMatrixRows.map List.length).sum ≤ 32 * S.rawMatrixRows.length
+/-- **Category I — Open GNFS Number-Theoretic Heuristics on `N`:**
+1. `smooth_yield`: The lattice box `|a| < 30 * halfWBlocks`, `1 ≤ b ≤ 30 * hBlocks` contains a
+   non-empty duplicate-free set of `(2^fbPow, 2^lpPow)`-smooth coprime pairs for `P = canonicalPolyPair N`.
+2. `adleman_alg_square_and_crt_split`: For any non-empty duplicate-free zero-parity dependency
+   `depRels` (`depRels.length = 2 * h`) of valid sieve relations of `P`:
+   - `∏_{(a,b) ∈ depRels} (f_6 a - b y) ≡ Γ(y)^2 (mod f̂(y))` in `ℤ[y]` for a Cauchy-bounded `Γ`
+     (Adleman's 64-character square-class heuristic), AND
+   - `X_int = Γ(f_6 * 2^292)` and `Y_int = f_6^h * U` satisfy `X_int ≢ ±Y_int (mod N)`
+     (GNFS CRT square-root sign-independence heuristic `H_sign`). -/
+structure OpenGNFSHeuristics (params : GNFSRegimeParams) (N : Nat)
+    (hRSA : IsRSA2048Modulus N) : Prop where
+  smooth_yield :
+    let P := canonicalPolyPair N hRSA
+    ∃ smoothSet : List (Int × Int),
+      smoothSet ≠ [] ∧ smoothSet.Nodup ∧
+      ∀ ab ∈ smoothSet,
+        IsBoxSmoothRelation P (2 ^ params.fbPow) (2 ^ params.lpPow)
+          (30 * params.halfWBlocks) (30 * params.hBlocks) ab
+  adleman_alg_square_and_crt_split :
+    let P := canonicalPolyPair N hRSA
+    ∀ (depRels : List RelationRecord) (h : Nat),
+      1 ≤ h →
+      depRels.length = 2 * h →
+      depRels.length ≤ params.maxDim →
+      (depRels.map relPairInt).Nodup →
+      (∀ r ∈ depRels, ValidRelationRecord P r) →
+      (∀ k : Nat, natCount k (flatParityCols depRels) % 2 = 0) →
+      ∃ Gamma : ZPoly,
+        BoundedDeg5ZPoly (2 ^ params.sqrtDepth) Gamma ∧
+        ZPolyCongrMod (monicHatPoly P) (prodAlgPolys P (depRels.map relPairInt))
+          (zPolyMul Gamma Gamma) ∧
+        let X_int := evalZPoly Gamma (P.f6 * P.m)
+        let Y_int := P.f6 ^ h * (halfRatSquareRootNat depRels : Int)
+        ¬ ((N : Int) ∣ (X_int - Y_int)) ∧
+        ¬ ((N : Int) ∣ (X_int + Y_int))
 
-/-! ## 3. Assumption 2: Structured Gaussian Elimination (SGE) Filtering Compression -/
+/-- **Category II — Textbook Subroutine Completeness on `N`:**
+1. `sieve_and_wiedemann_converge`: When `OpenGNFSHeuristics` holds, the deterministic two-sided
+   sieve + Scalar Wiedemann solver (`findZeroParityDepCosted`) finds a non-empty verified
+   zero-parity dependency `depRels ≠ []` (`depRels.length ≤ 2 ^ 45`).
+2. `hensel_sqrt_converges`: Whenever `∏ (f_6 a - b y) ≡ Γ(y)^2 (mod f̂(y))` for a Cauchy-bounded
+   `Γ`, `henselSqrtPoly6Costed` converges in `ℤ_2[y]/(f̂(y))` to either `+Γ` or `-Γ`. -/
+structure TextbookSubroutineCompleteness (params : GNFSRegimeParams) (N : Nat)
+    (hRSA : IsRSA2048Modulus N) : Prop where
+  sieve_and_wiedemann_converge :
+    let polyCoeffs := (selectIrredPolyCosted (toBits 2048 N)).val
+    let rels := (sieveBoxRelationsCosted params.fbPow params.lpPow
+      params.halfWBlocks params.hBlocks params.maxRels polyCoeffs).val
+    let dep := (findZeroParityDepCosted params.useSGE params.maxDim rels).val
+    dep ≠ [] ∧ dep.length ≤ 2 ^ 45
+  hensel_sqrt_converges :
+    let P := canonicalPolyPair N hRSA
+    let polyCoeffs := (selectIrredPolyCosted (toBits 2048 N)).val
+    let f6Bits := polyCoeffs.2.2.2.2.2.2
+    let hatSmall := (buildHatSmallCoeffsCosted polyCoeffs).val
+    ∀ (depRels : List RelationRecord) (Gamma : ZPoly),
+      BoundedDeg5ZPoly (2 ^ params.sqrtDepth) Gamma →
+      ZPolyCongrMod (monicHatPoly P) (prodAlgPolys P (depRels.map relPairInt))
+        (zPolyMul Gamma Gamma) →
+      let prodPoly := (prodTreePoly6Costed params.sqrtDepth f6Bits hatSmall depRels).val
+      let gammaPoly := (henselSqrtPoly6Costed params.sqrtDepth hatSmall prodPoly).val
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gammaPoly Gamma ∨
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gammaPoly (zPolyScale (-1) Gamma)
 
-/-- **Assumption 2 (`FilteringCompressionHypothesis`):**
-Pruning singletons and merging low-weight columns on `S.relations` produces a filtered sparse `𝔽₂`
-matrix `M_filt` of dimension `numRows ≤ maxFiltDim` and average row weight `≤ 200`, together with a
-non-trivial `𝔽₂` kernel vector `kerVec` selecting an even-length dependency `depRels` of relations.
-(Zero `lingen` or linear-algebra cost parameters appear here: `lingen` and Block Wiedemann gate
-counts are proved unconditionally in `2_GNFS.lean`.) -/
-structure FilteringCompressionHypothesis {N : Nat} {P : GNFSPolyPair N}
-    (S : SieveExecutionData N P) (M_filt : SparseF2Matrix)
-    (kerVec : Array Bool) (depRels : List (Int × Int))
-    (maxFiltDim : Nat) : Prop where
-  filt_dim_le       : M_filt.numRows ≤ maxFiltDim
-  filt_nnz_le       : M_filt.nnz ≤ 200 * M_filt.numRows
-  kernel_valid      : IsF2KernelVec M_filt kerVec
-  dep_sub_rels      : ∀ r ∈ depRels, r ∈ S.relations
-  dep_even_nonempty : ∃ h : Nat, 1 ≤ h ∧ h ≤ maxFiltDim ∧ depRels.length = 2 * h
+/-- Combined `Nat → Prop` public-input hypothesis for a given `GNFSRegimeParams`. -/
+def GNFSPublicInputHyp (params : GNFSRegimeParams) (N : Nat) : Prop :=
+  ∀ hRSA : IsRSA2048Modulus N,
+    OpenGNFSHeuristics params N hRSA ∧
+    TextbookSubroutineCompleteness params N hRSA
 
-/-! ## 4. Assumption 3: Algebraic Squareness & Non-Triviality of Square Root (`H_sign`) -/
+/-- Public-input hypothesis (`Nat → Prop`) for the Idealized `2^98` bound. -/
+def GNFSIdealizedHyp : Nat → Prop :=
+  GNFSPublicInputHyp idealizedParams
 
-/-- **Assumption 3 (`NontrivialSqrtHypothesis`):**
-For the even-length `𝔽₂`-kernel dependency `depRels` (`depRels.length = 2 * h`):
-1. Rational product `∏_{(a,b) ∈ depRels} G(a,b) = U^2` in `ℤ`, and algebraic product
-   `f̂'(y)^2 * ∏_{(a,b) ∈ depRels} (f6*a - b*y) ≡ Γ(y)^2 (mod f̂(y))` in `ℤ[y]`
-   (from which `2_GNFS.gnfs_square_congruence` **proves** `X_int^2 ≡ Y_int^2 [ZMOD N]`).
-2. `xFactors` and `yFactors` (`≤ 2^44` prime/ideal terms each, `< N` bases and `< 2^64` exponents)
-   represent the canonical residues `X = X_int mod N` and `Y = Y_int mod N` in `[0, N)`.
-3. **Non-triviality (`H_sign`):** `X ≠ Y` and `X + Y ≠ N` (i.e. `X ≢ ±Y (mod N)`). -/
+/-- Public-input hypothesis (`Nat → Prop`) for the Yield-Penalized `2^98.7` (`ops^10 ≤ 2^987`) bound. -/
+def GNFSYieldPenalizedHyp : Nat → Prop :=
+  GNFSPublicInputHyp yieldPenalizedParams
+
+/-- Public-input hypothesis (`Nat → Prop`) for the SGE-Free Unfiltered `2^101` bound. -/
+def GNFSUnfilteredHyp : Nat → Prop :=
+  GNFSPublicInputHyp unfilteredParams
+
+/-! ## 3. Modular Square-Root Witness Structure (Used by `5_SqrtNontriviality` CRT Decomposition) -/
+
+/-- Algebraic/modular square-congruence witness used by `5_SqrtNontriviality.lean`'s CRT sign-homomorphism
+decomposition (`KernelSquareBasis` → `NontrivialSqrtHypothesis`). -/
 structure NontrivialSqrtHypothesis {N : Nat} (P : GNFSPolyPair N)
     (depRels : List (Int × Int)) (h : Nat)
     (xFactors yFactors : List (Nat × Nat)) : Prop where

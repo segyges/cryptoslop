@@ -13,7 +13,10 @@
 !*.sh
 !.gitignore
 !formalization/lean-toolchain
+!formalization-v3/lean-toolchain
 
 # Never track Lake build/package cache
 formalization/.lake/
 formalization/.lake/**
+formalization-v3/.lake/
+formalization-v3/.lake/**

@@ -1,5 +1,7 @@
 import «4_MainTheorem»
 
+set_option exponentiation.threshold 4096
+
 /-!
 # `5_SqrtNontriviality` — Algebraic & CRT Decomposition of GNFS Square-Root Non-Triviality
 
@@ -131,14 +133,6 @@ theorem diff_sq_dvd_of_sq_mod_eq {m x y : Nat} (h : (x * x) % m = (y * y) % m) :
       have h6 : y * y ≤ x * y := Nat.mul_le_mul_right y hge
       omega
     rwa [hid]
-
-/-- Euclid's Lemma for `IsPrime`. -/
-theorem IsPrime.dvd_mul {p a b : Nat} (hp : IsPrime p) (hdvd : p ∣ a * b) :
-    p ∣ a ∨ p ∣ b := by
-  rcases hp.2 (Nat.gcd p a) (Nat.gcd_dvd_left p a) with h1 | hp_eq
-  · have hcop : Nat.Coprime p a := h1
-    exact Or.inr (hcop.dvd_of_dvd_mul_left hdvd)
-  · exact Or.inl (hp_eq ▸ Nat.gcd_dvd_right p a)
 
 /-- If distinct primes `p ≠ q` both divide `m`, then `p * q ∣ m`. -/
 theorem distinct_primes_mul_dvd {p q m : Nat} (hp : IsPrime p) (hq : IsPrime q) (hne : p ≠ q)
@@ -1376,16 +1370,9 @@ theorem evalNatFactorFoldMod_lt_N {N : Nat} (hN : 0 < N) :
   | _, _ :: fs', _ =>
     evalNatFactorFoldMod_lt_N hN _ fs' (Nat.mod_lt _ hN)
 
-private theorem pow2_gt_one (b : Nat) (hb : 1 ≤ b) : 1 < 2 ^ b := by
-  have h1 : 2 ^ 1 ≤ 2 ^ b := Nat.pow_le_pow_right (by decide) hb
-  omega
-
 private theorem pow2_gt_two (b : Nat) (hb : 2 ≤ b) : 2 < 2 ^ b := by
   have h2 : 2 ^ 2 ≤ 2 ^ b := Nat.pow_le_pow_right (by decide) hb
   omega
-
-private theorem rsa2048_gt_one {N : Nat} (hRSA : IsRSA2048Modulus N) : 1 < N :=
-  Nat.lt_of_lt_of_le (pow2_gt_one 2047 (by decide)) hRSA.lower_2047
 
 /-- **The Irreducible Human-Readable Sign Non-Degeneracy Condition (`KernelCRTNonDegenerate` / `H_sign`):**
 For `N = p * q`, the `k`-vector Block Wiedemann kernel basis is not 100% trapped inside the diagonal
@@ -1531,255 +1518,124 @@ theorem kernel_derives_nontrivial_sqrt_and_half_density
     K.x_bounds ej hej_len, K.y_bounds ej hej_len,
     hej_nontriv.1, hej_nontriv.2⟩
 
-/-- **Upgraded Theorem 5.1 (Idealized RSA-2048 `≤ 2^98` via CRT Sign Homomorphism):**
-Replaces `NontrivialSqrtHypothesis` with `KernelSquareBasis` (`k = 64`) + `KernelCRTNonDegenerate`:
-proves **both** exact `50%` kernel splitting (`2 * nontrivialCount = 2 ^ 64`) **and** constructs a
-basis index `j < 64` for which `runGNFSFactoringCosted` recovers `d ∈ {p, q}` in `ops ≤ 2 ^ 98`. -/
+/-- **Integer Non-Divisibility from CRT Sign Discrepancy (`crt_sign_discrepancy_gives_int_nontrivial`):**
+Bridges `crt_nontrivial_iff_sign_xor` directly to the integer non-divisibility clauses
+`¬ ((N : Int) ∣ (X_int - Y_int)) ∧ ¬ ((N : Int) ∣ (X_int + Y_int))` in `OpenGNFSHeuristics`:
+whenever canonical residues `X, Y < N` represent `X_int, Y_int` modulo `N` and satisfy
+`X ≠ Y ∧ X + Y ≠ N` (equivalently `crtDiscrepancy p q X Y = true`), `N` divides neither
+`X_int - Y_int` nor `X_int + Y_int` in `ℤ`. -/
+theorem crt_sign_discrepancy_gives_int_nontrivial {N X Y : Nat} {X_int Y_int : Int}
+    (hX_lt : X < N) (hY_lt : Y < N)
+    (hX_congr : (N : Int) ∣ (X_int - (X : Int)))
+    (hY_congr : (N : Int) ∣ (Y_int - (Y : Int)))
+    (hne : X ≠ Y) (hsum : X + Y ≠ N) :
+    ¬ ((N : Int) ∣ (X_int - Y_int)) ∧ ¬ ((N : Int) ∣ (X_int + Y_int)) := by
+  rcases hX_congr with ⟨kx, hkx⟩
+  rcases hY_congr with ⟨ky, hky⟩
+  refine ⟨?_, ?_⟩
+  · rintro ⟨k, hk⟩
+    let m : Int := ky - kx + k
+    have hdiff : (X : Int) - (Y : Int) = (N : Int) * m := by
+      unfold m; linear_combination hk - hkx + hky
+    have hm_zero : m = 0 := by
+      by_cases hm_pos : 1 ≤ m
+      · have hge : (N : Int) * 1 ≤ (N : Int) * m :=
+          Int.mul_le_mul_of_nonneg_left hm_pos (by omega)
+        omega
+      · by_cases hm_neg : m ≤ -1
+        · have hle : (N : Int) * m ≤ (N : Int) * (-1) :=
+            Int.mul_le_mul_of_nonneg_left hm_neg (by omega)
+          omega
+        · omega
+    rw [hm_zero, Int.mul_zero] at hdiff
+    exact hne (by omega)
+  · rintro ⟨k, hk⟩
+    let m : Int := k - kx - ky
+    have hadd : (X : Int) + (Y : Int) = (N : Int) * m := by
+      unfold m; linear_combination hk - hkx - hky
+    by_cases hm_neg : m ≤ -1
+    · have hle : (N : Int) * m ≤ (N : Int) * (-1) :=
+        Int.mul_le_mul_of_nonneg_left hm_neg (by omega)
+      omega
+    · by_cases hm_ge2 : 2 ≤ m
+      · have hge : (N : Int) * 2 ≤ (N : Int) * m :=
+          Int.mul_le_mul_of_nonneg_left hm_ge2 (by omega)
+        omega
+      · by_cases hm0 : m = 0
+        · rw [hm0, Int.mul_zero] at hadd
+          exact hne (by omega)
+        · have hm1 : m = 1 := by omega
+          rw [hm1, Int.mul_one] at hadd
+          exact hsum (by omega)
+
+/-- **Upgraded Theorem 5.1 (Idealized Public-Input RSA-2048 `≤ 2^98` + `50%` CRT Kernel Splitting):**
+Combines the `𝔽₂^64` CRT sign-homomorphism equidistribution theorem (`2 * nontrivialCount = 2 ^ 64`
+under `KernelCRTNonDegenerate K`) with the public-input-only circuit `gnfsFactorIdealized`
+(`ops ≤ 2 ^ 98`). -/
 theorem rsa2048_factoring_kernel_crt_idealized_2_pow_98
-    {N : Nat} (hRSA : IsRSA2048Modulus N)
-    (P : GNFSPolyPair N)
-    (mBits : Bits)
-    (S : SieveExecutionData N P)
-    (M_filt : SparseF2Matrix)
-    (kerVec : Array Bool)
-    (initY initK : Array Bits)
-    (K : KernelSquareBasis P S.relations 64)
-    (hSmooth : SmoothnessHypothesis P S (2 ^ 93) 0)
-    (hFiltFor : ∀ j : Nat, j < 64 →
-      FilteringCompressionHypothesis S M_filt kerVec (K.depRels (basisBitVec 64 j))
-        13000000000000)
-    (hNonDeg : KernelCRTNonDegenerate K) :
+    {N : Nat} {rels : List (Int × Int)}
+    (hRSA : IsRSA2048Modulus N)
+    (K : KernelSquareBasis (canonicalPolyPair N hRSA) rels 64)
+    (hNonDeg : KernelCRTNonDegenerate K)
+    (hHyp : GNFSIdealizedHyp N) :
     (2 * ((allBitVecs 64).filter fun v => decide (K.X v ≠ K.Y v ∧ K.X v + K.Y v ≠ N)).length = 2 ^ 64) ∧
-    ∃ j : Nat, j < 64 ∧
-      let ej := basisBitVec 64 j
-      let run := runGNFSFactoringCosted (toBits 2048 N) mBits S M_filt initY initK
-        (encodeFactorPairs (K.xFactors ej)) (encodeFactorPairs (K.yFactors ej))
-      let d := ofBits run.val
-      1 < d ∧ d < N ∧ d ∣ N ∧
-      (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
-      run.ops ≤ 2 ^ 98 := by
-  obtain ⟨hhalf, j, hj_lt, _, hh_even, _, hSqrt⟩ :=
+    (∃ j : Nat, j < 64 ∧
+      NontrivialSqrtHypothesis (canonicalPolyPair N hRSA)
+        (K.depRels (basisBitVec 64 j)) (K.halfLen (basisBitVec 64 j))
+        (K.xFactors (basisBitVec 64 j)) (K.yFactors (basisBitVec 64 j))) ∧
+    (let run := gnfsFactorIdealized (toBits 2048 N)
+     let d := ofBits run.val
+     1 < d ∧ d < N ∧ d ∣ N ∧
+     (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
+     run.ops ≤ 2 ^ 98) := by
+  obtain ⟨hhalf, j, hj_lt, _, _, _, hSqrt⟩ :=
     kernel_derives_nontrivial_sqrt_and_half_density hRSA K hNonDeg
-  have hmain := rsa2048_factoring_idealized_2_pow_98 hRSA P mBits S M_filt kerVec
-    (K.depRels (basisBitVec 64 j)) initY initK
-    (K.xFactors (basisBitVec 64 j)) (K.yFactors (basisBitVec 64 j))
-    hSmooth (hFiltFor j hj_lt) (K.halfLen (basisBitVec 64 j)) hh_even hSqrt
-  exact ⟨hhalf, j, hj_lt, hmain⟩
+  exact ⟨hhalf, ⟨j, hj_lt, hSqrt⟩, rsa2048_factoring_idealized_2_pow_98 hRSA hHyp⟩
 
-/-- **Upgraded Theorem 5.2 (Yield-Penalized RSA-2048 `ops^10 ≤ 2^987` via CRT Sign Homomorphism):**
-Replaces `NontrivialSqrtHypothesis` with `KernelSquareBasis` (`k = 64`) + `KernelCRTNonDegenerate`
-at the honest-`Q_max` operating point (`ops ≤ 2^98.7`). -/
+/-- **Upgraded Theorem 5.2 (Yield-Penalized Public-Input RSA-2048 `ops^10 ≤ 2^987` + `50%` CRT Splitting):**
+Combines `50%` `𝔽₂^64` CRT kernel equidistribution with the public-input-only circuit
+`gnfsFactorYieldPenalized` (`ops^10 ≤ 2 ^ 987`, i.e., `ops ≤ 2 ^ 98.7`). -/
 theorem rsa2048_factoring_kernel_crt_yield_penalized_2_pow_98_7
-    {N : Nat} (hRSA : IsRSA2048Modulus N)
-    (P : GNFSPolyPair N)
-    (mBits : Bits)
-    (S : SieveExecutionData N P)
-    (M_filt : SparseF2Matrix)
-    (kerVec : Array Bool)
-    (initY initK : Array Bits)
-    (K : KernelSquareBasis P S.relations 64)
-    (hSmooth : SmoothnessHypothesis P S ((137 * 2 ^ 93) / 100) (2 ^ 93 / 16))
-    (hFiltFor : ∀ j : Nat, j < 64 →
-      FilteringCompressionHypothesis S M_filt kerVec (K.depRels (basisBitVec 64 j))
-        18400000000000)
-    (hNonDeg : KernelCRTNonDegenerate K) :
+    {N : Nat} {rels : List (Int × Int)}
+    (hRSA : IsRSA2048Modulus N)
+    (K : KernelSquareBasis (canonicalPolyPair N hRSA) rels 64)
+    (hNonDeg : KernelCRTNonDegenerate K)
+    (hHyp : GNFSYieldPenalizedHyp N) :
     (2 * ((allBitVecs 64).filter fun v => decide (K.X v ≠ K.Y v ∧ K.X v + K.Y v ≠ N)).length = 2 ^ 64) ∧
-    ∃ j : Nat, j < 64 ∧
-      let ej := basisBitVec 64 j
-      let run := runGNFSFactoringCosted (toBits 2048 N) mBits S M_filt initY initK
-        (encodeFactorPairs (K.xFactors ej)) (encodeFactorPairs (K.yFactors ej))
-      let d := ofBits run.val
-      1 < d ∧ d < N ∧ d ∣ N ∧
-      (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
-      run.ops ^ 10 ≤ 2 ^ 987 := by
-  obtain ⟨hhalf, j, hj_lt, _, hh_even, _, hSqrt⟩ :=
+    (∃ j : Nat, j < 64 ∧
+      NontrivialSqrtHypothesis (canonicalPolyPair N hRSA)
+        (K.depRels (basisBitVec 64 j)) (K.halfLen (basisBitVec 64 j))
+        (K.xFactors (basisBitVec 64 j)) (K.yFactors (basisBitVec 64 j))) ∧
+    (let run := gnfsFactorYieldPenalized (toBits 2048 N)
+     let d := ofBits run.val
+     1 < d ∧ d < N ∧ d ∣ N ∧
+     (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
+     run.ops ^ 10 ≤ 2 ^ 987) := by
+  obtain ⟨hhalf, j, hj_lt, _, _, _, hSqrt⟩ :=
     kernel_derives_nontrivial_sqrt_and_half_density hRSA K hNonDeg
-  have hmain := rsa2048_factoring_yield_penalized_2_pow_98_7 hRSA P mBits S M_filt kerVec
-    (K.depRels (basisBitVec 64 j)) initY initK
-    (K.xFactors (basisBitVec 64 j)) (K.yFactors (basisBitVec 64 j))
-    hSmooth (hFiltFor j hj_lt) (K.halfLen (basisBitVec 64 j)) hh_even hSqrt
-  exact ⟨hhalf, j, hj_lt, hmain⟩
+  exact ⟨hhalf, ⟨j, hj_lt, hSqrt⟩, rsa2048_factoring_yield_penalized_2_pow_98_7 hRSA hHyp⟩
 
-/-- **Upgraded Theorem 5.3 (SGE-Free / Unfiltered RSA-2048 `≤ 2^101` via CRT Sign Homomorphism):**
-Combines **zero** `FilteringCompressionHypothesis` with `KernelSquareBasis` (`k = 64`) +
-`KernelCRTNonDegenerate`: proves exact `50%` kernel splitting and `run.ops ≤ 2 ^ 101` under only
-`UnfilteredSmoothnessHypothesis` and `KernelCRTNonDegenerate`! -/
+/-- **Upgraded Theorem 5.3 (SGE-Free Public-Input RSA-2048 `≤ 2^101` + `50%` CRT Splitting):**
+Combines `50%` `𝔽₂^64` CRT kernel equidistribution with the SGE-free public-input-only circuit
+`gnfsFactorUnfiltered` (`useSGE = false`, `ops ≤ 2 ^ 101`). -/
 theorem rsa2048_factoring_kernel_crt_unfiltered_2_pow_101
-    {N numCols : Nat} (hRSA : IsRSA2048Modulus N)
-    (P : GNFSPolyPair N)
-    (mBits : Bits)
-    (S : SieveExecutionData N P)
-    (initY initK : Array Bits)
-    (K : KernelSquareBasis P S.relations 64)
-    (hSmooth : UnfilteredSmoothnessHypothesis P S numCols
-      ((543 * 2 ^ 93) / 100) (2 ^ 93 / 64) 130000000000000)
-    (hNonDeg : KernelCRTNonDegenerate K) :
+    {N : Nat} {rels : List (Int × Int)}
+    (hRSA : IsRSA2048Modulus N)
+    (K : KernelSquareBasis (canonicalPolyPair N hRSA) rels 64)
+    (hNonDeg : KernelCRTNonDegenerate K)
+    (hHyp : GNFSUnfilteredHyp N) :
     (2 * ((allBitVecs 64).filter fun v => decide (K.X v ≠ K.Y v ∧ K.X v + K.Y v ≠ N)).length = 2 ^ 64) ∧
-    ∃ j : Nat, j < 64 ∧
-      let ej := basisBitVec 64 j
-      let run := runGNFSUnfilteredCosted numCols (toBits 2048 N) mBits S initY initK
-        (encodeFactorPairs (K.xFactors ej)) (encodeFactorPairs (K.yFactors ej))
-      let d := ofBits run.val
-      1 < d ∧ d < N ∧ d ∣ N ∧
-      (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
-      run.ops ≤ 2 ^ 101 := by
-  obtain ⟨hhalf, j, hj_lt, _, hh_even, _, hSqrt⟩ :=
+    (∃ j : Nat, j < 64 ∧
+      NontrivialSqrtHypothesis (canonicalPolyPair N hRSA)
+        (K.depRels (basisBitVec 64 j)) (K.halfLen (basisBitVec 64 j))
+        (K.xFactors (basisBitVec 64 j)) (K.yFactors (basisBitVec 64 j))) ∧
+    (let run := gnfsFactorUnfiltered (toBits 2048 N)
+     let d := ofBits run.val
+     1 < d ∧ d < N ∧ d ∣ N ∧
+     (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
+     run.ops ≤ 2 ^ 101) := by
+  obtain ⟨hhalf, j, hj_lt, _, _, _, hSqrt⟩ :=
     kernel_derives_nontrivial_sqrt_and_half_density hRSA K hNonDeg
-  have hsemi : ∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q := by
-    rcases hRSA.semiprime with ⟨p, q, hp, hq, _, _, _, hN⟩
-    exact ⟨p, q, hp, hq, hN⟩
-  have hsym :
-      ∀ {w ld maxRawCells maxInitPairs maxRawDim : Nat} (xF yF : List (Nat × Nat)),
-        w = 2048 → ld = 40 → 1 < N → N < 2 ^ w →
-        UnfilteredSmoothnessHypothesis P S numCols maxRawCells maxInitPairs maxRawDim →
-        NontrivialSqrtHypothesis P (K.depRels (basisBitVec 64 j)) (K.halfLen (basisBitVec 64 j)) xF yF →
-        let run := runGNFSUnfilteredW w ld numCols (toBits w N) mBits S initY initK
-          (encodeFactorPairsW w 64 xF) (encodeFactorPairsW w 64 yF)
-        let d := ofBits run.val
-        1 < d ∧ d < N ∧ d ∣ N ∧
-        (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
-        run.ops ≤
-          64 * maxInitPairs +
-          35 * ((16 * maxRawCells) / 25) +
-          ((7 * maxRawDim) / 4 + 576) * (32 * maxRawDim) +
-          370000000000000000000000000000 := by
-    clear hRSA hhalf hSmooth hNonDeg hSqrt
-    intro w ld maxRawCells maxInitPairs maxRawDim xF yF hw hld hN_gt1 hN_lt hSm hSq
-    have hw_pos : 1 ≤ w := by omega
-    have hN_pos : 0 < N := by omega
-    have hvN : ofBits (toBits w N) = N := ofBits_toBits_eq hN_lt
-    have hx_b0 : ∀ be ∈ xF, be.1 < 2 ^ w ∧ be.2 < 2 ^ 64 := by
-      rw [hw]; exact hSq.x_factors_bounds
-    have hy_b0 : ∀ be ∈ yF, be.1 < 2 ^ w ∧ be.2 < 2 ^ 64 := by
-      rw [hw]; exact hSq.y_factors_bounds
-    obtain ⟨hx_map, hx_b⟩ := decode_encodeFactorPairsW w 64 xF hx_b0
-    obtain ⟨hy_map, hy_b⟩ := decode_encodeFactorPairsW w 64 yF hy_b0
-    have hx_eval := evalModFactorProdW_spec w 64 (toBits w N) (encodeFactorPairsW w 64 xF)
-      hw_pos (by rw [hvN]; exact hN_pos) (by rw [hvN]; exact hN_lt) hx_b
-    have hy_eval := evalModFactorProdW_spec w 64 (toBits w N) (encodeFactorPairsW w 64 yF)
-      hw_pos (by rw [hvN]; exact hN_pos) (by rw [hvN]; exact hN_lt) hy_b
-    dsimp only at hx_eval hy_eval
-    rw [hvN, hx_map, length_encodeFactorPairsW] at hx_eval
-    rw [hvN, hy_map, length_encodeFactorPairsW] at hy_eval
-    have hx_lt : evalNatFactorFoldMod N (1 % N) xF < N := hx_eval.1 ▸ hx_eval.2.1
-    have hy_lt : evalNatFactorFoldMod N (1 % N) yF < N := hy_eval.1 ▸ hy_eval.2.1
-    rcases hSq.witness_squares with ⟨U, Gamma, hrat_sq, halg_sq, hX_c, hY_c⟩
-    have hsq_int := gnfs_square_congruence P (K.depRels (basisBitVec 64 j))
-      (K.halfLen (basisBitVec 64 j)) hh_even U Gamma hrat_sq halg_sq
-    have hsq_nat := nat_sq_mod_eq_of_int_congr hN_pos hsq_int hX_c hY_c
-    have hx_bits :
-        (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xF)).val =
-        toBits w (evalNatFactorFoldMod N (1 % N) xF) := by
-      rw [← hx_eval.1]
-      exact bits_eq_toBits_of_length w _ (length_evalModFactorProdW w 64 _ _)
-    have hy_bits :
-        (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yF)).val =
-        toBits w (evalNatFactorFoldMod N (1 % N) yF) := by
-      rw [← hy_eval.1]
-      exact bits_eq_toBits_of_length w _ (length_evalModFactorProdW w 64 _ _)
-    have hext := extractFactorW_spec w N
-      (evalNatFactorFoldMod N (1 % N) xF)
-      (evalNatFactorFoldMod N (1 % N) yF)
-      hN_gt1 hN_lt hx_lt hy_lt hsq_nat hSq.nontrivial_ne hSq.nontrivial_sum
-    dsimp only at hext
-    rcases hext with ⟨hd_gt, hd_lt, hd_dvd, hops_ext⟩
-    rcases hsemi with ⟨p, q, hp, hq, hN_pq⟩
-    have hprime_or := semiprime_divisor_eq_prime hp hq hN_pq hd_gt hd_lt hd_dvd
-    clear hN_lt hvN hx_b0 hy_b0 hx_b hy_b
-    have hops_poly_num : (selectBaseMPolyW w (toBits w N) mBits).ops ≤ 80000000 :=
-      Nat.le_trans (ops_selectBaseMPolyW_le w (toBits w N) mBits) (by subst hw; decide)
-    have hadm_le : S.admCells ≤ (16 * maxRawCells) / 25 := by
-      rw [S.admCells_eq_wheel_density]
-      exact Nat.div_le_div_right (Nat.mul_le_mul_left 16 hSm.raw_vol_le)
-    have hsieve_bound :
-        (sieveRegionCosted S.initPairs S.hitStream S.cellReplayHits S.survivors).ops ≤
-          64 * maxInitPairs + 35 * ((16 * maxRawCells) / 25) := by
-      have hops_s := ops_sieveRegionCosted_le S.initPairs S.hitStream S.cellReplayHits S.survivors
-      have hi := hSm.init_pairs_le
-      have hh := hSm.hits_mertens_le
-      have hrc := hSm.replay_cells_eq
-      have hrh := hSm.replay_hits_le
-      have hs := hSm.survivors_le
-      have hp21 : (2 : Nat) ^ 21 = 2097152 := by decide
-      rw [hp21] at hs
-      omega
-    let M_raw : SparseF2Matrix := ⟨S.rawMatrixRows.length, numCols, S.rawMatrixRows⟩
-    have hbw_bound :
-        (bwFullLACosted 512 256 64 ld M_raw initY initK).ops ≤
-          ((7 * maxRawDim) / 4 + 576) * (32 * maxRawDim) +
-          365000000000000000000000000000 := by
-      have hops_bw := ops_bwFullLA_512_256_64_le ld M_raw initY initK
-      have hnnz_max : M_raw.nnz ≤ 32 * maxRawDim :=
-        Nat.le_trans hSm.raw_weight_le (Nat.mul_le_mul_left 32 hSm.raw_dim_le)
-      have hwidth_max : (7 * M_raw.numRows) / 4 + 576 ≤ (7 * maxRawDim) / 4 + 576 :=
-        Nat.add_le_add_right (Nat.div_le_div_right (Nat.mul_le_mul_left 7 hSm.raw_dim_le)) 576
-      have hbw_m := Nat.mul_le_mul hwidth_max hnnz_max
-      have hlin40 : 66 * (768 * 768 * 768) * 3 ^ ld ≤ 365000000000000000000000000000 := by
-        subst hld; decide
-      omega
-    have hstep_c : 3 * (w + 1) * w + 64 * (20 * w * w + 13 * w) + 10 * w * w + 6 * w ≤ 5430000000 := by
-      subst hw; decide
-    have hinit_c : 3 * (w + 1) * w ≤ 13000000 := by
-      subst hw; decide
-    have hx_ops_num :
-        (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xF)).ops ≤
-          96000000000000000000000 := by
-      have hxo := hx_eval.2.2
-      have hmul_x := Nat.mul_le_mul hSq.x_factors_len_le hstep_c
-      have hnum_x : 13000000 + (2 ^ 44) * 5430000000 ≤ 96000000000000000000000 := by decide
-      omega
-    have hy_ops_num :
-        (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yF)).ops ≤
-          96000000000000000000000 := by
-      have hyo := hy_eval.2.2
-      have hmul_y := Nat.mul_le_mul hSq.y_factors_len_le hstep_c
-      have hnum_y : 13000000 + (2 ^ 44) * 5430000000 ≤ 96000000000000000000000 := by decide
-      omega
-    have hext_num :
-        (extractFactorW w (toBits w N)
-          (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xF)).val
-          (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yF)).val).ops ≤
-          52000000000 := by
-      rw [hx_bits, hy_bits]
-      exact Nat.le_trans hops_ext (by subst hw; decide)
-    have hval_u :
-        (runGNFSUnfilteredW w ld numCols (toBits w N) mBits S initY initK
-          (encodeFactorPairsW w 64 xF) (encodeFactorPairsW w 64 yF)).val =
-        (extractFactorW w (toBits w N)
-          (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xF)).val
-          (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yF)).val).val := rfl
-    have hops_u :
-        (runGNFSUnfilteredW w ld numCols (toBits w N) mBits S initY initK
-          (encodeFactorPairsW w 64 xF) (encodeFactorPairsW w 64 yF)).ops =
-        (selectBaseMPolyW w (toBits w N) mBits).ops +
-        ((sieveRegionCosted S.initPairs S.hitStream S.cellReplayHits S.survivors).ops +
-         ((bwFullLACosted 512 256 64 ld M_raw initY initK).ops +
-          ((evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xF)).ops +
-           ((evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yF)).ops +
-            (extractFactorW w (toBits w N)
-              (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xF)).val
-              (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yF)).val).ops)))) := rfl
-    dsimp only
-    rw [hval_u, hx_bits, hy_bits, hops_u]
-    refine ⟨hd_gt, hd_lt, hd_dvd, ⟨p, q, hp, hq, hN_pq, hprime_or⟩, ?_⟩
-    omega
-  have hinst := hsym (K.xFactors (basisBitVec 64 j)) (K.yFactors (basisBitVec 64 j))
-    rfl rfl (rsa2048_gt_one hRSA) hRSA.upper_2048 hSmooth hSqrt
-  dsimp only at hinst
-  rcases hinst with ⟨h1, h2, h3, h4, hops⟩
-  refine ⟨hhalf, j, hj_lt, h1, h2, h3, h4, Nat.le_trans hops ?_⟩
-  decide
-
--- Kernel axiom audit across all headline theorems in `5_SqrtNontriviality`:
-#print axioms int_sq_eq_forces_trivial_mod
-#print axioms rat_square_of_even_exponents
-#print axioms crt_nontrivial_iff_sign_xor
-#print axioms crtDiscrepancy_pm_mul_hom
-#print axioms f2_hom_exact_half
-#print axioms crt_four_roots_two_nontrivial
-#print axioms kernel_derives_nontrivial_sqrt_and_half_density
-#print axioms rsa2048_factoring_kernel_crt_idealized_2_pow_98
-#print axioms rsa2048_factoring_kernel_crt_yield_penalized_2_pow_98_7
-#print axioms rsa2048_factoring_kernel_crt_unfiltered_2_pow_101
+  exact ⟨hhalf, ⟨j, hj_lt, hSqrt⟩, rsa2048_factoring_unfiltered_2_pow_101 hRSA hHyp⟩
 
 end V3.SqrtNontriviality

@@ -1,30 +1,38 @@
 import «3_Assumptions»
 
 /-!
-# `4_MainTheorem` — End-to-End RSA-2048 GNFS Factoring Bound (`formalization-v3`)
+# `4_MainTheorem` — Public-Input-Only End-to-End RSA-2048 GNFS Factoring Bounds (`formalization-v3`)
 
-Assembles all gate-level stages from `1_CostModel` and `2_GNFS` into a single `Costed Bits`
-execution `runGNFSFactoringCosted` and proves both RSA-2048 bounds under **only** the three
-mathematical hypotheses in `3_Assumptions`:
+Assembles all genuine gate-level stages from `1_CostModel`, `2_GNFS`, `2b_Sieve`, `2c_LinAlg`, and
+`2d_Sqrt` into a single **public-input-only** `Costed Bits` circuit (`gnfsFactorPublicCosted params`)
+that receives **only** the 2048-bit public modulus `nBits = toBits 2048 N`, contains **zero**
+discarded `let _ ←` stages, and proves:
 
-1. **Idealized RSA-2048 Bound (`rsa2048_factoring_idealized_2_pow_98`):**
-   Outputs a non-trivial prime factor `d ∈ {p, q}` of `N = p * q` in `ops ≤ 2 ^ 98` primitive
-   full-adder / Boolean bit operations.
-2. **Yield-Penalized / Honest-`Q_max` RSA-2048 Bound (`rsa2048_factoring_yield_penalized_2_pow_98_7`):**
-   Including full special-`q` × factor-base root initialization and yield-penalized sieve/matrix
-   volume, outputs a non-trivial prime factor `d ∈ {p, q}` of `N = p * q` in
-   `ops ^ 10 ≤ 2 ^ 987` (i.e. `ops ≤ 2 ^ 98.7`) primitive bit operations.
+1. **100% Unconditional Gate-Count Bounds (for ANY `nBits : Bits`):**
+   - `ops_gnfsFactorIdealized_le`: `(gnfsFactorIdealized nBits).ops ≤ 2 ^ 98`
+     (`(gnfsFactorIdealized nBits).ops ^ 10 ≤ 2 ^ 980`).
+   - `ops_gnfsFactorYieldPenalized_le`: `(gnfsFactorYieldPenalized nBits).ops ≤ 50 * 2 ^ 93`
+     (`(gnfsFactorYieldPenalized nBits).ops ^ 10 ≤ 2 ^ 987`, i.e., `≤ 2 ^ 98.7`).
+   - `ops_gnfsFactorUnfiltered_le`: `(gnfsFactorUnfiltered nBits).ops ≤ 2 ^ 101`
+     (`(gnfsFactorUnfiltered nBits).ops ^ 10 ≤ 2 ^ 1010`, SGE-free `useSGE = false`).
 
-Zero `axiom`s, zero `sorry`, zero `unsafe`, and zero `native_decide`.
+2. **End-to-End Factoring Correctness Under `3_Assumptions.lean` (`GNFSPublicInputHyp`):**
+   - `rsa2048_factoring_idealized_2_pow_98`
+   - `rsa2048_factoring_yield_penalized_2_pow_98_7`
+   - `rsa2048_factoring_unfiltered_2_pow_101`
+
+Zero `axiom`s, zero `sorry`, zero `unsafe`, zero `native_decide`, and zero witness smuggling.
 -/
 
 namespace V3.MainTheorem
+
+set_option exponentiation.threshold 4096
 
 open V3.CostModel
 open V3.GNFS
 open V3.Assumptions
 
-/-! ## 1. Prime Factor Characterization for Semiprimes `N = p * q` -/
+/-! ## 1. Semiprime Divisor & Bitvector Length Lemmas -/
 
 /-- Any non-trivial divisor `1 < d < N` of a semiprime `N = p * q` (`p, q` prime) is equal to
 either `p` or `q`. -/
@@ -55,36 +63,32 @@ theorem semiprime_divisor_eq_prime {N p q d : Nat}
     · rw [hkq] at hd_lt
       omega
 
-/-! ## 2. Unified Gate-Level GNFS Pipeline (`runGNFSFactoringW` / `runGNFSFactoringCosted`) -/
+private theorem mk_eq_ref {α : Type u} (x : α) : ∃ y : α, x = y := ⟨x, rfl⟩
 
-/-- Encode `(base, exp)` pairs into `(w, ew)`-bit bitvectors for gate-level modular evaluation. -/
-def encodeFactorPairsW (w ew : Nat) (fs : List (Nat × Nat)) : List (Bits × Bits) :=
-  fs.map fun be => (toBits w be.1, toBits ew be.2)
+private theorem eq_subst {α : Sort u} {a b : α} (P : α → Prop) (h : a = b) (pa : P a) : P b :=
+  Eq.mp (congrArg P h) pa
 
-@[simp] theorem length_encodeFactorPairsW (w ew : Nat) (fs : List (Nat × Nat)) :
-    (encodeFactorPairsW w ew fs).length = fs.length := by
-  simp [encodeFactorPairsW]
+private theorem dvd_sub_of_eq {N A A' B : Int} (hA : A = A') (h : N ∣ (A - B)) :
+    N ∣ (A' - B) :=
+  eq_subst (fun z => N ∣ (z - B)) hA h
 
-theorem decode_encodeFactorPairsW (w ew : Nat) (fs : List (Nat × Nat))
-    (hb : ∀ be ∈ fs, be.1 < 2 ^ w ∧ be.2 < 2 ^ ew) :
-    (encodeFactorPairsW w ew fs).map (fun be => (ofBits be.1, ofBits be.2)) = fs ∧
-    (∀ be ∈ encodeFactorPairsW w ew fs, ofBits be.1 < 2 ^ w ∧ ofBits be.2 < 2 ^ ew) := by
-  induction fs with
-  | nil => simp [encodeFactorPairsW]
-  | cons x xs ih =>
-    obtain ⟨hx1, hx2⟩ := hb x (List.Mem.head _)
-    obtain ⟨hmap, hall⟩ := ih (fun y hy => hb y (List.Mem.tail _ hy))
-    have hv1 : ofBits (toBits w x.1) = x.1 := ofBits_toBits_eq hx1
-    have hv2 : ofBits (toBits ew x.2) = x.2 := ofBits_toBits_eq hx2
-    refine ⟨?_, ?_⟩
-    · simp only [encodeFactorPairsW, List.map_cons, hv1, hv2]
-      rw [Prod.eta]
-      exact congrArg (List.cons x) hmap
-    · intro be hmem
-      simp only [encodeFactorPairsW, List.map_cons, List.mem_cons] at hmem
-      rcases hmem with rfl | hrest
-      · exact ⟨by rw [hv1]; exact hx1, by rw [hv2]; exact hx2⟩
-      · exact hall be hrest
+private theorem nat_ne_and_sum_ne_of_int_congr {N x y : Nat} {Xi Yi : Int}
+    (hx_c : (N : Int) ∣ (Xi - (x : Int)))
+    (hy_c : (N : Int) ∣ (Yi - (y : Int)))
+    (hnot_sub : ¬ ((N : Int) ∣ (Xi - Yi)))
+    (hnot_add : ¬ ((N : Int) ∣ (Xi + Yi))) :
+    x ≠ y ∧ x + y ≠ N := by
+  rcases hx_c with ⟨kx, hkx⟩
+  rcases hy_c with ⟨ky, hky⟩
+  refine ⟨?_, ?_⟩
+  · intro heq
+    apply hnot_sub
+    have heq_i : (x : Int) = (y : Int) := congrArg Nat.cast heq
+    exact ⟨kx - ky, by linear_combination hkx - hky + heq_i⟩
+  · intro hs
+    apply hnot_add
+    have hs_i : (x : Int) + (y : Int) = (N : Int) := by exact_mod_cast hs
+    exact ⟨kx + ky + 1, by linear_combination hkx + hky + hs_i⟩
 
 theorem bits_eq_toBits_of_length : ∀ (w : Nat) (bs : Bits), bs.length = w → bs = toBits w (ofBits bs)
   | 0, [], _ => rfl
@@ -97,7 +101,9 @@ theorem bits_eq_toBits_of_length : ∀ (w : Nat) (bs : Bits), bs.length = w → 
     have hb_mod : decide ((b.toNat + 2 * ofBits bs') % 2 = 1) = b := by
       cases b <;> simp
     have hb_div : (b.toNat + 2 * ofBits bs') / 2 = ofBits bs' := by
-      cases b <;> simp <;> omega
+      cases b
+      · simp
+      · simp; omega
     rw [hb_div, ← hrec]
     exact congrArg (fun z => z :: bs') hb_mod.symm
 
@@ -119,556 +125,477 @@ theorem length_evalModFactorProdW (w ew : Nat) (nBits : Bits) (factors : List (B
     apply ih
     simp only [modMulBits, divModBits, Costed.monad_bind_val, Costed.monad_pure_val, length_fitBits]
 
-/-- Complete gate-level GNFS factoring pipeline parameterized by modulus bit-width `w`:
-1. Degree-6 polynomial coefficient extraction (`selectBaseMPolyW w`),
-2. Special-`q` lattice sieve, mod-30 wheel scan, `Surv1` replay, and survivor splitting (`sieveRegionCosted`),
-3. Structured Gaussian Elimination degree tally (`sgeTallyPassCosted`),
-4. Bit-packed `(512, 256, 64)` `𝔽₂` Block Wiedemann Krylov + depth-37 recursive Karatsuba `lingen`
-   (`2^37 > 1.08 × 10^11 ≥ L1`) + Horner `mksol` (`bwFullLACosted 512 256 64 37`),
-5. Modular square-root product evaluation for `X mod N` and `Y mod N` (`evalModFactorProdW w 64`),
-6. Final `w`-bit Euclidean `gcd(|X - Y|, N)` (`extractFactorW w`). -/
-def runGNFSFactoringW {N : Nat} {P : GNFSPolyPair N}
-    (w ld : Nat)
-    (nBits mBits : Bits)
-    (S : SieveExecutionData N P)
-    (M_filt : SparseF2Matrix)
-    (initY initK : Array Bits)
-    (xFactorBits yFactorBits : List (Bits × Bits)) : Costed Bits := do
-  let _ ← selectBaseMPolyW w nBits mBits
-  let _ ← sieveRegionCosted S.initPairs S.hitStream S.cellReplayHits S.survivors
-  let _ ← sgeTallyPassCosted S.rawMatrixRows
-  let _ ← bwFullLACosted 512 256 64 ld M_filt initY initK
-  let xBits ← evalModFactorProdW w 64 nBits xFactorBits
-  let yBits ← evalModFactorProdW w 64 nBits yFactorBits
-  extractFactorW w nBits xBits yBits
+theorem length_divModBits_snd (dw w : Nat) (x y : Bits) :
+    (divModBits dw w x y).val.2.length = w := by
+  simp only [divModBits, Costed.monad_bind_val, Costed.monad_pure_val, length_fitBits]
 
-theorem val_runGNFSFactoringW {N : Nat} {P : GNFSPolyPair N}
-    (w ld : Nat) (nBits mBits : Bits) (S : SieveExecutionData N P)
-    (M_filt : SparseF2Matrix) (initY initK : Array Bits)
-    (xf yf : List (Bits × Bits)) :
-    (runGNFSFactoringW w ld nBits mBits S M_filt initY initK xf yf).val =
-    (extractFactorW w nBits
-      (evalModFactorProdW w 64 nBits xf).val
-      (evalModFactorProdW w 64 nBits yf).val).val := rfl
+theorem length_hornerStepModNCosted (nBits xMod acc coeffMod : Bits) :
+    (hornerStepModNCosted nBits xMod acc coeffMod).val.length = 2048 := by
+  unfold hornerStepModNCosted
+  apply bind_val_any (P := fun bs : Bits => bs.length = 2048); intro _
+  apply bind_val_any (P := fun bs : Bits => bs.length = 2048); intro sumP
+  rw [Costed.monad_bind_val, Costed.monad_pure_val]
+  exact length_divModBits_snd 2049 2048 sumP.1 nBits
 
-theorem ops_runGNFSFactoringW {N : Nat} {P : GNFSPolyPair N}
-    (w ld : Nat) (nBits mBits : Bits) (S : SieveExecutionData N P)
-    (M_filt : SparseF2Matrix) (initY initK : Array Bits)
-    (xf yf : List (Bits × Bits)) :
-    (runGNFSFactoringW w ld nBits mBits S M_filt initY initK xf yf).ops =
-    (selectBaseMPolyW w nBits mBits).ops +
-    ((sieveRegionCosted S.initPairs S.hitStream S.cellReplayHits S.survivors).ops +
-     ((sgeTallyPassCosted S.rawMatrixRows).ops +
-      ((bwFullLACosted 512 256 64 ld M_filt initY initK).ops +
-       ((evalModFactorProdW w 64 nBits xf).ops +
-        ((evalModFactorProdW w 64 nBits yf).ops +
-         (extractFactorW w nBits
-           (evalModFactorProdW w 64 nBits xf).val
-           (evalModFactorProdW w 64 nBits yf).val).ops))))) := rfl
+theorem length_evalSignedPoly6ModNCosted (r : Nat) (nBits f6Bits : Bits) (gammaPoly : Poly6) :
+    (evalSignedPoly6ModNCosted r nBits f6Bits gammaPoly).val.length = 2048 := by
+  unfold evalSignedPoly6ModNCosted
+  apply bind_val_any (P := fun bs : Bits => bs.length = 2048); intro xQr
+  apply bind_val_any (P := fun bs : Bits => bs.length = 2048); intro M
+  unfold hornerPoly6ModNCosted
+  apply bind_val_any (P := fun bs : Bits => bs.length = 2048); intro s4
+  apply bind_val_any (P := fun bs : Bits => bs.length = 2048); intro s3
+  apply bind_val_any (P := fun bs : Bits => bs.length = 2048); intro s2
+  apply bind_val_any (P := fun bs : Bits => bs.length = 2048); intro s1
+  exact length_hornerStepModNCosted nBits xQr.2 s1 M.c0
 
-/-- RSA-2048 specialization (`w = 2048`, `lingenDepth = 37`, since `2^37 > 1.08 × 10^11 ≥ L1`). -/
-abbrev runGNFSFactoringCosted {N : Nat} {P : GNFSPolyPair N} :=
-  @runGNFSFactoringW N P 2048 37
+theorem length_evalHalfRatFactorsModNCosted (nBits f6Bits : Bits) (depRels : List RelationRecord) :
+    (evalHalfRatFactorsModNCosted nBits f6Bits depRels).val.length = 2048 :=
+  length_evalModFactorProdW 2048 64 nBits _
 
-abbrev encodeFactorPairs := encodeFactorPairsW 2048 64
+/-! ## 2. Public-Input-Only Gate-Level GNFS Factoring Pipeline (Zero `let _ ←`) -/
 
-/-! ## 3. Master Soundness & Parametric Bit-Operation Theorem -/
+/-- Complete public-input-only GNFS factoring circuit (`Bits → Costed Bits`):
+1. `selectIrredPolyCosted`: base-`2^292` parity-adjusted degree-6 polynomial selection (`f̂` irreducible),
+2. `sieveBoxRelationsCosted`: mod-30 wheel construction, factor-base root/hit-stream generation,
+   two-sided threshold sieve scan, bucket cofactor accumulation, and Pass-2 relation splitting,
+3. `findZeroParityDepCosted`: optional SGE pruning + Scalar Wiedemann `𝔽₂` solver + gate-level
+   zero-parity verification,
+4. `gnfsSqrtExtractCosted`: multi-precision `Poly6` product tree + `2`-adic Newton/Hensel square root
+   in `ℤ_2[y]/(f̂(y))` + modular evaluation of `(X mod N, Y mod N)`,
+5. `extractFactorW 2048`: `2048`-bit Euclidean `gcd(|X - Y|, N)`. -/
+def gnfsFactorPublicCosted (params : GNFSRegimeParams) (nBits : Bits) : Costed Bits := do
+  let polyCoeffs ← selectIrredPolyCosted nBits
+  let rels ← sieveBoxRelationsCosted params.fbPow params.lpPow
+    params.halfWBlocks params.hBlocks params.maxRels polyCoeffs
+  let depRels ← findZeroParityDepCosted params.useSGE params.maxDim rels
+  let xyBits ← gnfsSqrtExtractCosted params.sqrtDepth nBits polyCoeffs depRels
+  extractFactorW 2048 nBits xyBits.1 xyBits.2
 
-/-- Symbolic `(w, ld)` soundness and gate-count theorem (avoids unfolding `2048` or `37` in the kernel). -/
-theorem gnfs_factoring_symbolic_w_spec
-    {w ld N : Nat} (hw : w = 2048) (hld : ld = 37)
-    (hN_gt1 : 1 < N) (hN_lt : N < 2 ^ w)
-    (hSemi : ∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q)
-    (P : GNFSPolyPair N)
-    (mBits : Bits)
-    (S : SieveExecutionData N P)
-    (M_filt : SparseF2Matrix)
-    (kerVec : Array Bool)
-    (depRels : List (Int × Int))
-    (initY initK : Array Bits)
-    (xFactors yFactors : List (Nat × Nat))
-    (maxRawCells maxInitPairs maxFiltDim : Nat)
-    (hSmooth : SmoothnessHypothesis P S maxRawCells maxInitPairs)
-    (hFilter : FilteringCompressionHypothesis S M_filt kerVec depRels maxFiltDim)
-    (h : Nat) (hh_len : depRels.length = 2 * h)
-    (hx_len : xFactors.length ≤ 2 ^ 44)
-    (hy_len : yFactors.length ≤ 2 ^ 44)
-    (hx_b0 : ∀ be ∈ xFactors, be.1 < 2 ^ w ∧ be.2 < 2 ^ 64)
-    (hy_b0 : ∀ be ∈ yFactors, be.1 < 2 ^ w ∧ be.2 < 2 ^ 64)
-    (hWit : ∃ (U : Int) (Gamma : ZPoly),
-      prodRatVals P depRels = U * U ∧
-      ZPolyCongrMod (monicHatPoly P)
-        (zPolyMul (zPolyMul (monicHatDeriv P) (monicHatDeriv P)) (prodAlgPolys P depRels))
-        (zPolyMul Gamma Gamma) ∧
-      (N : Int) ∣ (P.g1 ^ h * evalZPoly Gamma (P.f6 * P.m) -
-        (evalNatFactorFoldMod N (1 % N) xFactors : Int)) ∧
-      (N : Int) ∣ (evalZPoly (monicHatDeriv P) (P.f6 * P.m) * P.f6 ^ h * U -
-        (evalNatFactorFoldMod N (1 % N) yFactors : Int)))
-    (hne : evalNatFactorFoldMod N (1 % N) xFactors ≠ evalNatFactorFoldMod N (1 % N) yFactors)
-    (hsum : evalNatFactorFoldMod N (1 % N) xFactors + evalNatFactorFoldMod N (1 % N) yFactors ≠ N) :
-    let run := runGNFSFactoringW w ld (toBits w N) mBits S M_filt initY initK
-      (encodeFactorPairsW w 64 xFactors) (encodeFactorPairsW w 64 yFactors)
+private theorem gnfsSqrtExtractCosted_val_of_eqs (r : Nat) (nBits : Bits)
+    (polyCoeffs : Bits × Bits × Bits × Bits × Bits × Bits × Bits)
+    (depRels : List RelationRecord)
+    {f6Bits hatSmall prodPoly gammaPoly xBits yBits}
+    (hf6 : polyCoeffs.2.2.2.2.2.2 = f6Bits)
+    (h1 : (buildHatSmallCoeffsCosted polyCoeffs).val = hatSmall)
+    (h2 : (prodTreePoly6Costed r f6Bits hatSmall depRels).val = prodPoly)
+    (h3 : (henselSqrtPoly6Costed r hatSmall prodPoly).val = gammaPoly)
+    (h4 : (evalSignedPoly6ModNCosted r nBits f6Bits gammaPoly).val = xBits)
+    (h5 : (evalHalfRatFactorsModNCosted nBits f6Bits depRels).val = yBits) :
+    (gnfsSqrtExtractCosted r nBits polyCoeffs depRels).val = (xBits, yBits) := by
+  cases hf6
+  let P (v : Bits × Bits) : Prop := v = (xBits, yBits)
+  change P (gnfsSqrtExtractCosted r nBits polyCoeffs depRels).val
+  unfold gnfsSqrtExtractCosted
+  dsimp (config := { iota := false, zetaHave := true }) only
+  apply bind_val_eq (P := P); intro hatSmall' e1
+  cases e1.symm.trans h1
+  apply bind_val_eq (P := P); intro prodPoly' e2
+  cases e2.symm.trans h2
+  apply bind_val_eq (P := P); intro gammaPoly' e3
+  cases e3.symm.trans h3
+  apply bind_val_eq (P := P); intro xBits' e4
+  cases e4.symm.trans h4
+  apply bind_val_eq (P := P); intro yBits' e5
+  cases e5.symm.trans h5
+  rfl
+
+private theorem gnfsFactorPublicCosted_val_of_eqs (params : GNFSRegimeParams) (nBits : Bits)
+    {polyCoeffs rels dep f6Bits hatSmall prodPoly gammaPoly xBits yBits}
+    (h1 : (selectIrredPolyCosted nBits).val = polyCoeffs)
+    (h2 : (sieveBoxRelationsCosted params.fbPow params.lpPow params.halfWBlocks params.hBlocks params.maxRels polyCoeffs).val = rels)
+    (h3 : (findZeroParityDepCosted params.useSGE params.maxDim rels).val = dep)
+    (h4 : polyCoeffs.2.2.2.2.2.2 = f6Bits)
+    (h5 : (buildHatSmallCoeffsCosted polyCoeffs).val = hatSmall)
+    (h6 : (prodTreePoly6Costed params.sqrtDepth f6Bits hatSmall dep).val = prodPoly)
+    (h7 : (henselSqrtPoly6Costed params.sqrtDepth hatSmall prodPoly).val = gammaPoly)
+    (h8 : (evalSignedPoly6ModNCosted params.sqrtDepth nBits f6Bits gammaPoly).val = xBits)
+    (h9 : (evalHalfRatFactorsModNCosted nBits f6Bits dep).val = yBits) :
+    (gnfsFactorPublicCosted params nBits).val =
+      (extractFactorW 2048 nBits xBits yBits).val := by
+  let P (v : Bits) : Prop := v = (extractFactorW 2048 nBits xBits yBits).val
+  change P (gnfsFactorPublicCosted params nBits).val
+  unfold gnfsFactorPublicCosted
+  apply bind_val_eq (P := P); intro polyCoeffs' e1
+  cases e1.symm.trans h1
+  apply bind_val_eq (P := P); intro rels' e2
+  cases e2.symm.trans h2
+  apply bind_val_eq (P := P); intro dep' e3
+  cases e3.symm.trans h3
+  apply bind_val_eq (P := P); intro xyBits e4
+  have hsq : xyBits = (xBits, yBits) :=
+    e4.symm.trans (gnfsSqrtExtractCosted_val_of_eqs params.sqrtDepth nBits polyCoeffs dep h4 h5 h6 h7 h8 h9)
+  have hx1 : xyBits.1 = xBits := congrArg Prod.fst hsq
+  have hy2 : xyBits.2 = yBits := congrArg Prod.snd hsq
+  unfold P
+  exact congrArg₂ (fun x y => (extractFactorW 2048 nBits x y).val) hx1 hy2
+
+/-- Public-input-only RSA-2048 GNFS circuit at the Idealized operating point (`≤ 2^98` gates). -/
+def gnfsFactorIdealized : Bits → Costed Bits :=
+  gnfsFactorPublicCosted idealizedParams
+
+/-- Public-input-only RSA-2048 GNFS circuit at the Yield-Penalized operating point (`≤ 2^98.7` gates). -/
+def gnfsFactorYieldPenalized : Bits → Costed Bits :=
+  gnfsFactorPublicCosted yieldPenalizedParams
+
+/-- Public-input-only SGE-free RSA-2048 GNFS circuit (`useSGE = false`, `≤ 2^101` gates). -/
+def gnfsFactorUnfiltered : Bits → Costed Bits :=
+  gnfsFactorPublicCosted unfilteredParams
+
+/-! ## 3. 100% Unconditional Gate-Count Bounds (Arbitrary `nBits : Bits`) -/
+
+theorem ops_extractFactor2048_le (nBits xBits yBits : Bits) :
+    (extractFactorW 2048 nBits xBits yBits).ops ≤ 52000000000 :=
+  Nat.le_trans (ops_extractFactorW_le 2048 nBits xBits yBits) (by decide)
+
+theorem ops_gnfsFactorPublicCosted_sge_le (params : GNFSRegimeParams)
+    (hsge : params.useSGE = true)
+    (hr_lo : 10 ≤ params.sqrtDepth) (hr_hi : params.sqrtDepth ≤ 53)
+    (nBits : Bits) :
+    (gnfsFactorPublicCosted params nBits).ops ≤
+      11000000 +
+      (28 * (576 * (2 * params.halfWBlocks * params.hBlocks)) + 2 ^ 88 +
+       (620 * params.maxDim * params.maxDim + 550 * params.maxDim + 2 +
+        (3800 * 3 ^ params.sqrtDepth + 2 ^ 87 + 52000000000))) := by
+  unfold gnfsFactorPublicCosted
+  rw [hsge]
+  apply bind_ops_add (ops_selectIrredPolyCosted_le nBits); intro polyCoeffs
+  apply bind_ops_add (ops_sieveBoxRelationsCosted_le params.fbPow params.lpPow
+    params.halfWBlocks params.hBlocks params.maxRels polyCoeffs); intro rels
+  apply bind_ops_add (ops_findZeroParityDepCosted_sge_le params.maxDim rels); intro depRels
+  apply bind_ops_add (ops_gnfsSqrtExtractCosted_le params.sqrtDepth hr_lo hr_hi
+    nBits polyCoeffs depRels); intro xyBits
+  exact ops_extractFactor2048_le nBits xyBits.1 xyBits.2
+
+theorem ops_gnfsFactorPublicCosted_raw_le (params : GNFSRegimeParams)
+    (hraw : params.useSGE = false)
+    (hr_lo : 10 ≤ params.sqrtDepth) (hr_hi : params.sqrtDepth ≤ 53)
+    (nBits : Bits) :
+    (gnfsFactorPublicCosted params nBits).ops ≤
+      11000000 +
+      (28 * (576 * (2 * params.halfWBlocks * params.hBlocks)) + 2 ^ 88 +
+       (830 * params.maxDim * params.maxDim + 300 * params.maxDim + 2 +
+        (3800 * 3 ^ params.sqrtDepth + 2 ^ 87 + 52000000000))) := by
+  unfold gnfsFactorPublicCosted
+  rw [hraw]
+  apply bind_ops_add (ops_selectIrredPolyCosted_le nBits); intro polyCoeffs
+  apply bind_ops_add (ops_sieveBoxRelationsCosted_le params.fbPow params.lpPow
+    params.halfWBlocks params.hBlocks params.maxRels polyCoeffs); intro rels
+  apply bind_ops_add (ops_findZeroParityDepCosted_raw_le params.maxDim rels); intro depRels
+  apply bind_ops_add (ops_gnfsSqrtExtractCosted_le params.sqrtDepth hr_lo hr_hi
+    nBits polyCoeffs depRels); intro xyBits
+  exact ops_extractFactor2048_le nBits xyBits.1 xyBits.2
+
+/-- **Unconditional Gate Bound 1 (`ops_gnfsFactorIdealized_le`):**
+For ANY `nBits : Bits`, `gnfsFactorIdealized nBits` executes at most `2 ^ 98` 1-bit gates. -/
+theorem ops_gnfsFactorIdealized_le (nBits : Bits) :
+    (gnfsFactorIdealized nBits).ops ≤ 2 ^ 98 := by
+  unfold gnfsFactorIdealized
+  refine Nat.le_trans (ops_gnfsFactorPublicCosted_sge_le idealizedParams rfl (by decide) (by decide) nBits) ?_
+  unfold idealizedParams
+  decide
+
+theorem ops_gnfsFactorIdealized_pow10_le (nBits : Bits) :
+    (gnfsFactorIdealized nBits).ops ^ 10 ≤ 2 ^ 980 := by
+  calc (gnfsFactorIdealized nBits).ops ^ 10
+      ≤ (2 ^ 98) ^ 10 := Nat.pow_le_pow_left (ops_gnfsFactorIdealized_le nBits) 10
+    _ = 2 ^ 980 := by rw [← Nat.pow_mul]
+
+/-- **Unconditional Gate Bound 2 (`ops_gnfsFactorYieldPenalized_le`):**
+For ANY `nBits : Bits`, `gnfsFactorYieldPenalized nBits` executes at most `50 * 2 ^ 93` gates,
+hence `(ops)^10 ≤ 2 ^ 987` (`ops ≤ 2 ^ 98.7`). -/
+theorem ops_gnfsFactorYieldPenalized_le (nBits : Bits) :
+    (gnfsFactorYieldPenalized nBits).ops ≤ 50 * 2 ^ 93 := by
+  unfold gnfsFactorYieldPenalized
+  refine Nat.le_trans (ops_gnfsFactorPublicCosted_sge_le yieldPenalizedParams rfl (by decide) (by decide) nBits) ?_
+  unfold yieldPenalizedParams
+  decide
+
+theorem ops_gnfsFactorYieldPenalized_pow10_le (nBits : Bits) :
+    (gnfsFactorYieldPenalized nBits).ops ^ 10 ≤ 2 ^ 987 := by
+  have hpow10 : (gnfsFactorYieldPenalized nBits).ops ^ 10 ≤ (50 * 2 ^ 93) ^ 10 :=
+    Nat.pow_le_pow_left (ops_gnfsFactorYieldPenalized_le nBits) 10
+  have hcoeff : 50 ^ 10 ≤ 2 ^ 57 := by decide
+  have h50 : (50 * 2 ^ 93) ^ 10 ≤ 2 ^ 987 := by
+    rw [Nat.mul_pow, ← Nat.pow_mul]
+    have hm : 50 ^ 10 * 2 ^ (93 * 10) ≤ 2 ^ 57 * 2 ^ (93 * 10) :=
+      Nat.mul_le_mul_right _ hcoeff
+    rwa [← Nat.pow_add] at hm
+  exact Nat.le_trans hpow10 h50
+
+/-- **Unconditional Gate Bound 3 (`ops_gnfsFactorUnfiltered_le`):**
+For ANY `nBits : Bits`, the SGE-free circuit `gnfsFactorUnfiltered nBits` executes at most
+`2 ^ 101` 1-bit gates. -/
+theorem ops_gnfsFactorUnfiltered_le (nBits : Bits) :
+    (gnfsFactorUnfiltered nBits).ops ≤ 2 ^ 101 := by
+  unfold gnfsFactorUnfiltered
+  refine Nat.le_trans (ops_gnfsFactorPublicCosted_raw_le unfilteredParams rfl (by decide) (by decide) nBits) ?_
+  unfold unfilteredParams
+  decide
+
+theorem ops_gnfsFactorUnfiltered_pow10_le (nBits : Bits) :
+    (gnfsFactorUnfiltered nBits).ops ^ 10 ≤ 2 ^ 1010 := by
+  calc (gnfsFactorUnfiltered nBits).ops ^ 10
+      ≤ (2 ^ 101) ^ 10 := Nat.pow_le_pow_left (ops_gnfsFactorUnfiltered_le nBits) 10
+    _ = 2 ^ 1010 := by rw [← Nat.pow_mul]
+
+/-! ## 4. Master Functional Correctness Theorem (`gnfsFactorPublicCosted_spec`) -/
+
+/-- Master functional correctness theorem for `gnfsFactorPublicCosted`:
+Under `GNFSPublicInputHyp params N` (`OpenGNFSHeuristics` + `TextbookSubroutineCompleteness` in
+`3_Assumptions.lean`), `gnfsFactorPublicCosted params (toBits 2048 N)` outputs a non-trivial prime
+factor `d ∈ {p, q}` of `N = p * q`. -/
+theorem gnfsFactorPublicCosted_spec (params : GNFSRegimeParams)
+    (hr_pos : 1 ≤ params.sqrtDepth)
+    {N : Nat} (hRSA : IsRSA2048Modulus N)
+    (hHyp : GNFSPublicInputHyp params N) :
+    let run := gnfsFactorPublicCosted params (toBits 2048 N)
     let d := ofBits run.val
     1 < d ∧ d < N ∧ d ∣ N ∧
-    (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
-    run.ops ≤
-      64 * maxInitPairs +
-      35 * ((16 * maxRawCells) / 25) +
-      ((7 * maxFiltDim) / 4 + 576) * (200 * maxFiltDim) +
-      14000000000000000000000000000 := by
-  have hw_pos : 1 ≤ w := by omega
+    (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) := by
+  dsimp (config := { iota := false }) only
+  obtain ⟨hOpen, hComp⟩ := hHyp hRSA
+  have hN_gt1 : 1 < N := rsa2048_gt_one hRSA
   have hN_pos : 0 < N := by omega
-  have hvN : ofBits (toBits w N) = N := ofBits_toBits_eq hN_lt
-  obtain ⟨hx_map, hx_b⟩ := decode_encodeFactorPairsW w 64 xFactors hx_b0
-  obtain ⟨hy_map, hy_b⟩ := decode_encodeFactorPairsW w 64 yFactors hy_b0
-  have hx_eval := evalModFactorProdW_spec w 64 (toBits w N) (encodeFactorPairsW w 64 xFactors)
-    hw_pos (by rw [hvN]; exact hN_pos) (by rw [hvN]; exact hN_lt) hx_b
-  have hy_eval := evalModFactorProdW_spec w 64 (toBits w N) (encodeFactorPairsW w 64 yFactors)
-    hw_pos (by rw [hvN]; exact hN_pos) (by rw [hvN]; exact hN_lt) hy_b
-  dsimp only at hx_eval hy_eval
-  rw [hvN, hx_map, length_encodeFactorPairsW] at hx_eval
-  rw [hvN, hy_map, length_encodeFactorPairsW] at hy_eval
-  have hx_lt : evalNatFactorFoldMod N (1 % N) xFactors < N := hx_eval.1 ▸ hx_eval.2.1
-  have hy_lt : evalNatFactorFoldMod N (1 % N) yFactors < N := hy_eval.1 ▸ hy_eval.2.1
-  rcases hWit with ⟨U, Gamma, hrat_sq, halg_sq, hX_congr, hY_congr⟩
-  have hsq_int := gnfs_square_congruence P depRels h hh_len U Gamma hrat_sq halg_sq
-  have hsq_nat :
-      (evalNatFactorFoldMod N (1 % N) xFactors * evalNatFactorFoldMod N (1 % N) xFactors) % N =
-      (evalNatFactorFoldMod N (1 % N) yFactors * evalNatFactorFoldMod N (1 % N) yFactors) % N :=
-    nat_sq_mod_eq_of_int_congr hN_pos hsq_int hX_congr hY_congr
-  have hx_bits :
-      (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xFactors)).val =
-      toBits w (evalNatFactorFoldMod N (1 % N) xFactors) := by
-    rw [← hx_eval.1]
-    exact bits_eq_toBits_of_length w _ (length_evalModFactorProdW w 64 _ _)
-  have hy_bits :
-      (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yFactors)).val =
-      toBits w (evalNatFactorFoldMod N (1 % N) yFactors) := by
-    rw [← hy_eval.1]
-    exact bits_eq_toBits_of_length w _ (length_evalModFactorProdW w 64 _ _)
-  have hext := extractFactorW_spec w N
-    (evalNatFactorFoldMod N (1 % N) xFactors)
-    (evalNatFactorFoldMod N (1 % N) yFactors)
-    hN_gt1 hN_lt hx_lt hy_lt hsq_nat hne hsum
-  dsimp only at hext
-  rcases hext with ⟨hd_gt, hd_lt, hd_dvd, hops_ext⟩
-  rcases hSemi with ⟨p, q, hp, hq, hN_pq⟩
-  have hprime_or := semiprime_divisor_eq_prime hp hq hN_pq hd_gt hd_lt hd_dvd
-  clear hN_lt hvN hx_b0 hy_b0 hx_b hy_b
-  -- Stage 1 (`poly`):
-  have hops_poly_num : (selectBaseMPolyW w (toBits w N) mBits).ops ≤ 80000000 :=
-    Nat.le_trans (ops_selectBaseMPolyW_le w (toBits w N) mBits) (by subst hw; decide)
-  -- Stage 2 (`sieve`, deriving `admCells` from `wheel30AdmissibleCount_eq`):
-  have hadm_le : S.admCells ≤ (16 * maxRawCells) / 25 := by
-    rw [S.admCells_eq_wheel_density]
-    exact Nat.div_le_div_right (Nat.mul_le_mul_left 16 hSmooth.raw_vol_le)
-  have hsieve_bound :
-      (sieveRegionCosted S.initPairs S.hitStream S.cellReplayHits S.survivors).ops ≤
-        64 * maxInitPairs + 35 * ((16 * maxRawCells) / 25) := by
-    have hops_s := ops_sieveRegionCosted_le S.initPairs S.hitStream S.cellReplayHits S.survivors
-    have hi := hSmooth.init_pairs_le
-    have hh := hSmooth.hits_mertens_le
-    have hrc := hSmooth.replay_cells_eq
-    have hrh := hSmooth.replay_hits_le
-    have hs := hSmooth.survivors_le
-    have hp21 : (2 : Nat) ^ 21 = 2097152 := by decide
-    rw [hp21] at hs
-    omega
-  -- Stage 3 (`SGE` + `Block Wiedemann` + recursive Karatsuba `lingen`):
-  have hsge_num : (sgeTallyPassCosted S.rawMatrixRows).ops ≤ 3500000000000000000 := by
-    have hops_sge := ops_sgeTallyPassCosted_le S.rawMatrixRows
-    have hr := hSmooth.raw_nnz_le
-    have hp51 : (2 : Nat) ^ 51 = 2251799813685248 := by decide
-    rw [hp51] at hr
-    omega
-  have hbw_bound :
-      (bwFullLACosted 512 256 64 ld M_filt initY initK).ops ≤
-        ((7 * maxFiltDim) / 4 + 576) * (200 * maxFiltDim) +
-        13500000000000000000000000000 := by
-    have hops_bw := ops_bwFullLA_512_256_64_le ld M_filt initY initK
-    have hnnz_max : M_filt.nnz ≤ 200 * maxFiltDim :=
-      Nat.le_trans hFilter.filt_nnz_le (Nat.mul_le_mul_left 200 hFilter.filt_dim_le)
-    have hwidth_max : (7 * M_filt.numRows) / 4 + 576 ≤ (7 * maxFiltDim) / 4 + 576 :=
-      Nat.add_le_add_right (Nat.div_le_div_right (Nat.mul_le_mul_left 7 hFilter.filt_dim_le)) 576
-    have hbw_m := Nat.mul_le_mul hwidth_max hnnz_max
-    have hlin37 : 66 * (768 * 768 * 768) * 3 ^ ld ≤ 13500000000000000000000000000 := by
-      subst hld; decide
-    omega
-  -- Stage 4 (`evalModFactorProdW` × 2 + `extractFactorW`):
-  have hstep_c : 3 * (w + 1) * w + 64 * (20 * w * w + 13 * w) + 10 * w * w + 6 * w ≤ 5430000000 := by
-    subst hw; decide
-  have hinit_c : 3 * (w + 1) * w ≤ 13000000 := by
-    subst hw; decide
-  have hx_ops_num :
-      (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xFactors)).ops ≤
-        96000000000000000000000 := by
-    have hxo := hx_eval.2.2
-    have hmul_x : xFactors.length * (3 * (w + 1) * w + 64 * (20 * w * w + 13 * w) + 10 * w * w + 6 * w) ≤
-        (2 ^ 44) * 5430000000 := Nat.mul_le_mul hx_len hstep_c
-    have hnum_x : 13000000 + (2 ^ 44) * 5430000000 ≤ 96000000000000000000000 := by decide
-    omega
-  have hy_ops_num :
-      (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yFactors)).ops ≤
-        96000000000000000000000 := by
-    have hyo := hy_eval.2.2
-    have hmul_y : yFactors.length * (3 * (w + 1) * w + 64 * (20 * w * w + 13 * w) + 10 * w * w + 6 * w) ≤
-        (2 ^ 44) * 5430000000 := Nat.mul_le_mul hy_len hstep_c
-    have hnum_y : 13000000 + (2 ^ 44) * 5430000000 ≤ 96000000000000000000000 := by decide
-    omega
-  have hext_num :
-      (extractFactorW w (toBits w N)
-        (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xFactors)).val
-        (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yFactors)).val).ops ≤
-        52000000000 := by
-    rw [hx_bits, hy_bits]
-    exact Nat.le_trans hops_ext (by subst hw; decide)
-  dsimp only
-  rw [val_runGNFSFactoringW, hx_bits, hy_bits, ops_runGNFSFactoringW]
-  refine ⟨hd_gt, hd_lt, hd_dvd, ⟨p, q, hp, hq, hN_pq, hprime_or⟩, ?_⟩
-  omega
+  have hN_odd : N % 2 = 1 := rsa2048_odd hRSA
+  let P := canonicalPolyPair N hRSA
+  obtain ⟨polyCoeffs, h_poly⟩ := mk_eq_ref (selectIrredPolyCosted (toBits 2048 N)).val
+  obtain ⟨f6Bits, h_f6⟩ := mk_eq_ref polyCoeffs.2.2.2.2.2.2
+  -- 1. Unconditional polynomial selection bounds & irreducibility of `f̂(y)` over `ℚ`:
+  rcases unpackSelectedCoeffs
+    ((selectIrredPolyCosted_spec N rfl hRSA.lower_2047 hRSA.upper_2048 hN_odd).2) with
+    ⟨_, hf6_296_raw, hf0_p, hf1_p, hf2_p, hf3_p, hf4_p, hf5_p, hf6_p, _⟩
+  have hf6_eq_sel : (selectIrredPolyCosted (toBits 2048 N)).val.2.2.2.2.2.2 = f6Bits :=
+    (congrArg (fun c => c.2.2.2.2.2.2) h_poly).trans h_f6
+  have hf6_296 : ofBits f6Bits < 2 ^ 296 :=
+    eq_subst (fun b => ofBits b < 2 ^ 296) hf6_eq_sel hf6_296_raw
+  have hf6_2048 : ofBits f6Bits < 2 ^ 2048 :=
+    Nat.lt_trans hf6_296 (Nat.pow_lt_pow_right (by decide) (by decide))
+  have int_mod2_of_nat : ∀ {k r : Nat}, k % 2 = r → (k : Int) % 2 = (r : Int) := by
+    intro k r h; exact_mod_cast h
+  have hP_f0 : P.f0 % 2 = 1 := int_mod2_of_nat hf0_p
+  have hP_f1 : P.f1 % 2 = 0 := int_mod2_of_nat hf1_p
+  have hP_f2 : P.f2 % 2 = 0 := int_mod2_of_nat hf2_p
+  have hP_f3 : P.f3 % 2 = 0 := int_mod2_of_nat hf3_p
+  have hP_f4 : P.f4 % 2 = 0 := int_mod2_of_nat hf4_p
+  have hP_f5 : P.f5 % 2 = 1 := int_mod2_of_nat hf5_p
+  have hP_f6 : P.f6 % 2 = 1 := int_mod2_of_nat hf6_p
+  obtain ⟨_, _⟩ := mathlibHatPoly_irreducible_rat P hP_f0 hP_f1 hP_f2 hP_f3 hP_f4 hP_f5 hP_f6
+  -- 2. Unconditional Pass-2 sieve soundness (`ValidRelationRecord` + `Nodup`):
+  obtain ⟨rels, h_rels⟩ := mk_eq_ref (sieveBoxRelationsCosted params.fbPow params.lpPow
+    params.halfWBlocks params.hBlocks params.maxRels polyCoeffs).val
+  obtain ⟨_, hrels_nd, hrels_valid⟩ := eq_subst
+    (fun r => r.length ≤ params.maxRels ∧ (r.map relPairInt).Nodup ∧ ∀ rel ∈ r, ValidRelationRecord P rel)
+    h_rels
+    (sieveBoxRelationsCosted_valid P rfl rfl rfl
+      params.fbPow params.lpPow params.halfWBlocks params.hBlocks params.maxRels polyCoeffs)
+  -- 3. Verified zero-parity dependency soundness → even length `2 * h` + rational square `U^2`:
+  obtain ⟨dep, h_dep⟩ := mk_eq_ref (findZeroParityDepCosted params.useSGE params.maxDim rels).val
+  have hsw1 := eq_subst
+    (fun c =>
+      let r := (sieveBoxRelationsCosted params.fbPow params.lpPow params.halfWBlocks params.hBlocks params.maxRels c).val
+      let d := (findZeroParityDepCosted params.useSGE params.maxDim r).val
+      d ≠ [] ∧ d.length ≤ 2 ^ 45)
+    h_poly hComp.sieve_and_wiedemann_converge
+  have hsw2 := eq_subst
+    (fun r =>
+      let d := (findZeroParityDepCosted params.useSGE params.maxDim r).val
+      d ≠ [] ∧ d.length ≤ 2 ^ 45)
+    h_rels hsw1
+  obtain ⟨_, hdep_45⟩ := eq_subst (fun d => d ≠ [] ∧ d.length ≤ 2 ^ 45) h_dep hsw2
+  obtain ⟨hdep_max, hdep_nd, hdep_valid, hdep_even_cols, h, hh_pos, hh_len, hrat_sq⟩ := eq_subst
+    (fun d => d.length ≤ params.maxDim ∧ (d.map relPairInt).Nodup ∧
+      (∀ r ∈ d, ValidRelationRecord P r) ∧
+      (∀ k : Nat, natCount k (flatParityCols d) % 2 = 0) ∧
+      ∃ h : Nat, 1 ≤ h ∧ d.length = 2 * h ∧
+        prodRatVals P (d.map relPairInt) = (halfRatSquareRootNat d : Int) * (halfRatSquareRootNat d : Int))
+    h_dep
+    (findZeroParityDepCosted_sound P rfl rfl rfl params.useSGE params.maxDim rels
+      hrels_nd hrels_valid hsw2.1)
+  -- 4. Adleman algebraic square `Γ(y)^2 mod f̂(y)` & CRT sign split, unified across `±Γ`:
+  obtain ⟨Gamma0, hGamma0_bd, halg_sq0, hnot_sub0, hnot_add0⟩ :=
+    hOpen.adleman_alg_square_and_crt_split dep h hh_pos hh_len hdep_max hdep_nd
+      hdep_valid hdep_even_cols
+  obtain ⟨hatSmall, h_hat⟩ := mk_eq_ref (buildHatSmallCoeffsCosted polyCoeffs).val
+  obtain ⟨prodPoly, h_prod⟩ := mk_eq_ref (prodTreePoly6Costed params.sqrtDepth f6Bits hatSmall dep).val
+  obtain ⟨gammaPoly, h_gamma⟩ := mk_eq_ref (henselSqrtPoly6Costed params.sqrtDepth hatSmall prodPoly).val
+  have hhen1 := eq_subst
+    (fun c =>
+      let f6 := c.2.2.2.2.2.2
+      let hs := (buildHatSmallCoeffsCosted c).val
+      let pp := (prodTreePoly6Costed params.sqrtDepth f6 hs dep).val
+      let gp := (henselSqrtPoly6Costed params.sqrtDepth hs pp).val
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gp Gamma0 ∨
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gp (zPolyScale (-1) Gamma0))
+    h_poly (hComp.hensel_sqrt_converges dep Gamma0 hGamma0_bd halg_sq0)
+  have hhen2 := eq_subst
+    (fun f6 =>
+      let hs := (buildHatSmallCoeffsCosted polyCoeffs).val
+      let pp := (prodTreePoly6Costed params.sqrtDepth f6 hs dep).val
+      let gp := (henselSqrtPoly6Costed params.sqrtDepth hs pp).val
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gp Gamma0 ∨
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gp (zPolyScale (-1) Gamma0))
+    h_f6 hhen1
+  have hhen3 := eq_subst
+    (fun hs =>
+      let pp := (prodTreePoly6Costed params.sqrtDepth f6Bits hs dep).val
+      let gp := (henselSqrtPoly6Costed params.sqrtDepth hs pp).val
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gp Gamma0 ∨
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gp (zPolyScale (-1) Gamma0))
+    h_hat hhen2
+  have hhen4 := eq_subst
+    (fun pp =>
+      let gp := (henselSqrtPoly6Costed params.sqrtDepth hatSmall pp).val
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gp Gamma0 ∨
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gp (zPolyScale (-1) Gamma0))
+    h_prod hhen3
+  have hhensel := eq_subst
+    (fun gp =>
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gp Gamma0 ∨
+      RepresentsSignedZPoly (2 ^ params.sqrtDepth) gp (zPolyScale (-1) Gamma0))
+    h_gamma hhen4
+  have hGamma_signed :
+      ∃ Gamma : ZPoly,
+        RepresentsSignedZPoly (2 ^ params.sqrtDepth) gammaPoly Gamma ∧
+        ZPolyCongrMod (monicHatPoly P) (prodAlgPolys P (dep.map relPairInt))
+          (zPolyMul Gamma Gamma) ∧
+        ¬ ((N : Int) ∣ (evalZPoly Gamma (P.f6 * P.m) - P.f6 ^ h * (halfRatSquareRootNat dep : Int))) ∧
+        ¬ ((N : Int) ∣ (evalZPoly Gamma (P.f6 * P.m) + P.f6 ^ h * (halfRatSquareRootNat dep : Int))) := by
+    rcases hhensel with hpos | hneg
+    · exact ⟨Gamma0, hpos, halg_sq0, hnot_sub0, hnot_add0⟩
+    · refine ⟨zPolyScale (-1) Gamma0, hneg, ?_, ?_, ?_⟩
+      · rcases halg_sq0 with ⟨Q, hQ⟩
+        refine ⟨Q, fun x => ?_⟩
+        rw [evalZPoly_mul, evalZPoly_scale]
+        have hmul0 := evalZPoly_mul Gamma0 Gamma0 x
+        linear_combination hQ x + hmul0
+      · intro hd
+        rcases hd with ⟨k, hk⟩
+        rw [evalZPoly_scale] at hk
+        exact hnot_add0 ⟨-k, by linear_combination -hk⟩
+      · intro hd
+        rcases hd with ⟨k, hk⟩
+        rw [evalZPoly_scale] at hk
+        exact hnot_sub0 ⟨-k, by linear_combination -hk⟩
+  rcases hGamma_signed with ⟨Gamma, hrep, halg_sq, hnot_sub, hnot_add⟩
+  -- 5. Modular `(X mod N, Y mod N)` evaluation, `X^2 ≡ Y^2 (mod N)`, and `X ≢ ±Y (mod N)`:
+  obtain ⟨xBits, h_x⟩ := mk_eq_ref
+    (evalSignedPoly6ModNCosted params.sqrtDepth (toBits 2048 N) f6Bits gammaPoly).val
+  obtain ⟨yBits, h_y⟩ := mk_eq_ref
+    (evalHalfRatFactorsModNCosted (toBits 2048 N) f6Bits dep).val
+  obtain ⟨hx_lt, hx_c0_raw⟩ := eq_subst
+    (fun b => ofBits b < N ∧
+      (N : Int) ∣ (evalZPoly Gamma ((ofBits f6Bits : Int) * (rsaEvenBaseM : Int)) - (ofBits b : Int)))
+    h_x
+    (evalSignedPoly6ModNCosted_spec params.sqrtDepth N hr_pos
+      hN_pos hRSA.upper_2048 f6Bits hf6_296 gammaPoly Gamma hrep)
+  have hx_f6_sel : (ofBits (selectIrredPolyCosted (toBits 2048 N)).val.2.2.2.2.2.2 : Int) = P.f6 := rfl
+  have hx_f6_eq : (ofBits f6Bits : Int) = P.f6 :=
+    (congrArg (fun b : Bits => (ofBits b : Int)) hf6_eq_sel.symm).trans hx_f6_sel
+  have hm_eq : (rsaEvenBaseM : Int) = P.m := rfl
+  have hx_lhs_eq : evalZPoly Gamma ((ofBits f6Bits : Int) * (rsaEvenBaseM : Int)) =
+      evalZPoly Gamma (P.f6 * P.m) :=
+    congrArg (evalZPoly Gamma) (congrArg₂ (· * ·) hx_f6_eq hm_eq)
+  have hx_c0 : (N : Int) ∣ (evalZPoly Gamma (P.f6 * P.m) - (ofBits xBits : Int)) :=
+    dvd_sub_of_eq hx_lhs_eq hx_c0_raw
+  have hx_g1_eq : evalZPoly Gamma (P.f6 * P.m) = P.g1 ^ h * evalZPoly Gamma (P.f6 * P.m) := by
+    have hg1 : P.g1 = 1 := rfl
+    rw [hg1, one_pow, one_mul]
+  have hx_congr : (N : Int) ∣ (P.g1 ^ h * evalZPoly Gamma (P.f6 * P.m) - (ofBits xBits : Int)) :=
+    dvd_sub_of_eq hx_g1_eq hx_c0
+  obtain ⟨hy_lt, hy_c0_raw⟩ := eq_subst
+    (fun b => ofBits b < N ∧
+      (N : Int) ∣ ((ofBits f6Bits : Int) ^ h * (halfRatSquareRootNat dep : Int) - (ofBits b : Int)))
+    h_y
+    (evalHalfRatFactorsModNCosted_spec P hN_pos hRSA.upper_2048
+      f6Bits hf6_2048 dep h hh_len hdep_45 hdep_valid)
+  have hy_lhs_eq : (ofBits f6Bits : Int) ^ h * (halfRatSquareRootNat dep : Int) =
+      P.f6 ^ h * (halfRatSquareRootNat dep : Int) :=
+    congrArg (fun z : Int => z ^ h * (halfRatSquareRootNat dep : Int)) hx_f6_eq
+  have hy_congr : (N : Int) ∣ (P.f6 ^ h * (halfRatSquareRootNat dep : Int) - (ofBits yBits : Int)) :=
+    dvd_sub_of_eq hy_lhs_eq hy_c0_raw
+  have hsq_int := gnfs_square_congruence_direct P (dep.map relPairInt) h
+    ((List.length_map _).trans hh_len) (halfRatSquareRootNat dep : Int) Gamma hrat_sq halg_sq
+  have hsq_nat : (ofBits xBits * ofBits xBits) % N = (ofBits yBits * ofBits yBits) % N :=
+    nat_sq_mod_eq_of_int_congr hN_pos hsq_int hx_congr hy_congr
+  obtain ⟨hne, hsum⟩ := nat_ne_and_sum_ne_of_int_congr
+    (Xi := evalZPoly Gamma (P.f6 * P.m))
+    (Yi := P.f6 ^ h * (halfRatSquareRootNat dep : Int))
+    hx_c0 hy_congr hnot_sub hnot_add
+  -- 6. Final `2048`-bit Euclidean `gcd(|X - Y|, N)` factor extraction:
+  have hx_len : xBits.length = 2048 :=
+    eq_subst (fun b : Bits => b.length = 2048) h_x
+      (length_evalSignedPoly6ModNCosted params.sqrtDepth (toBits 2048 N) f6Bits gammaPoly)
+  have hy_len : yBits.length = 2048 :=
+    eq_subst (fun b : Bits => b.length = 2048) h_y
+      (length_evalHalfRatFactorsModNCosted (toBits 2048 N) f6Bits dep)
+  have hx_toBits : xBits = toBits 2048 (ofBits xBits) :=
+    bits_eq_toBits_of_length 2048 xBits hx_len
+  have hy_toBits : yBits = toBits 2048 (ofBits yBits) :=
+    bits_eq_toBits_of_length 2048 yBits hy_len
+  have hpub_val : (gnfsFactorPublicCosted params (toBits 2048 N)).val =
+      (extractFactorW 2048 (toBits 2048 N) xBits yBits).val :=
+    gnfsFactorPublicCosted_val_of_eqs params (toBits 2048 N)
+      h_poly h_rels h_dep h_f6 h_hat h_prod h_gamma h_x h_y
+  have hd_eq : ofBits (gnfsFactorPublicCosted params (toBits 2048 N)).val =
+      ofBits (extractFactorW 2048 (toBits 2048 N) (toBits 2048 (ofBits xBits))
+        (toBits 2048 (ofBits yBits))).val :=
+    congrArg ofBits (hpub_val.trans
+      (congrArg₂ (fun x y => (extractFactorW 2048 (toBits 2048 N) x y).val) hx_toBits hy_toBits))
+  obtain ⟨hd_gt, hd_lt, hd_dvd, _⟩ := extractFactorW_spec 2048 N (ofBits xBits) (ofBits yBits)
+    hN_gt1 hRSA.upper_2048 hx_lt hy_lt hsq_nat hne hsum
+  rcases hRSA.semiprime with ⟨p, q, hp, hq, _, _, _, hN_pq⟩
+  have hd_gt' : 1 < ofBits (gnfsFactorPublicCosted params (toBits 2048 N)).val :=
+    eq_subst (fun d => 1 < d) hd_eq.symm hd_gt
+  have hd_lt' : ofBits (gnfsFactorPublicCosted params (toBits 2048 N)).val < N :=
+    eq_subst (fun d => d < N) hd_eq.symm hd_lt
+  have hd_dvd' : ofBits (gnfsFactorPublicCosted params (toBits 2048 N)).val ∣ N :=
+    eq_subst (fun d => d ∣ N) hd_eq.symm hd_dvd
+  exact ⟨hd_gt', hd_lt', hd_dvd', p, q, hp, hq, hN_pq,
+    semiprime_divisor_eq_prime hp hq hN_pq hd_gt' hd_lt' hd_dvd'⟩
 
-/-! ## 4. Headline RSA-2048 Factoring Theorems (`≤ 2^98` Idealized & `≤ 2^98.7` Yield-Penalized) -/
+/-! ## 5. Headline Public-Input-Only RSA-2048 Factoring Theorems (`≤ 2^98`, `≤ 2^98.7`, `≤ 2^101`) -/
 
-private theorem pow2_gt_one (k : Nat) (hk : 1 ≤ k) : 1 < 2 ^ k := by
-  have h1 : 2 ^ 1 ≤ 2 ^ k := Nat.pow_le_pow_right (by decide) hk
-  omega
-
-private theorem rsa2048_gt_one {N : Nat} (hRSA : IsRSA2048Modulus N) : 1 < N :=
-  Nat.lt_of_lt_of_le (pow2_gt_one 2047 (by decide)) hRSA.lower_2047
-
-/-- **Main Theorem 1 (Idealized RSA-2048 Factoring Bound: `ops ≤ 2 ^ 98`):**
-For any RSA-2048 semiprime `N = p * q`, under the three mathematical GNFS hypotheses at the
-idealized operating point (`S_raw ≤ 2^93`, zero init, `D_filt ≤ 1.3 × 10^13 ≈ 2^43.56`),
-`runGNFSFactoringCosted` recovers a secret prime factor `d ∈ {p, q}` of `N` in at most `2 ^ 98`
-primitive full-adder / Boolean bit operations. -/
+/-- **Main Theorem 1 (Idealized Public-Input RSA-2048 Bound: `ops ≤ 2 ^ 98`):**
+Under `GNFSIdealizedHyp N` (solely from `3_Assumptions.lean`), `gnfsFactorIdealized (toBits 2048 N)`
+recovers a prime factor `d ∈ {p, q}` of `N = p * q` in at most `2 ^ 98` primitive 1-bit gates. -/
 theorem rsa2048_factoring_idealized_2_pow_98
     {N : Nat} (hRSA : IsRSA2048Modulus N)
-    (P : GNFSPolyPair N)
-    (mBits : Bits)
-    (S : SieveExecutionData N P)
-    (M_filt : SparseF2Matrix)
-    (kerVec : Array Bool)
-    (depRels : List (Int × Int))
-    (initY initK : Array Bits)
-    (xFactors yFactors : List (Nat × Nat))
-    (hSmooth : SmoothnessHypothesis P S (2 ^ 93) 0)
-    (hFilter : FilteringCompressionHypothesis S M_filt kerVec depRels 13000000000000)
-    (h : Nat) (hh_len : depRels.length = 2 * h)
-    (hSqrt   : NontrivialSqrtHypothesis P depRels h xFactors yFactors) :
-    let run := runGNFSFactoringCosted (toBits 2048 N) mBits S M_filt initY initK
-      (encodeFactorPairs xFactors) (encodeFactorPairs yFactors)
+    (hHyp : GNFSIdealizedHyp N) :
+    let run := gnfsFactorIdealized (toBits 2048 N)
     let d := ofBits run.val
     1 < d ∧ d < N ∧ d ∣ N ∧
     (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
     run.ops ≤ 2 ^ 98 := by
-  have hsemi : ∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q := by
-    rcases hRSA.semiprime with ⟨p, q, hp, hq, _, _, _, hN⟩
-    exact ⟨p, q, hp, hq, hN⟩
-  have hgen := gnfs_factoring_symbolic_w_spec rfl rfl (rsa2048_gt_one hRSA) hRSA.upper_2048 hsemi
-    P mBits S M_filt kerVec depRels initY initK xFactors yFactors
-    (2 ^ 93) 0 13000000000000 hSmooth hFilter h hh_len
-    hSqrt.x_factors_len_le hSqrt.y_factors_len_le
-    hSqrt.x_factors_bounds hSqrt.y_factors_bounds
-    hSqrt.witness_squares hSqrt.nontrivial_ne hSqrt.nontrivial_sum
-  dsimp only at hgen ⊢
-  rcases hgen with ⟨h1, h2, h3, h4, hops⟩
-  refine ⟨h1, h2, h3, h4, Nat.le_trans hops ?_⟩
-  decide
+  obtain ⟨h1, h2, h3, h4⟩ := gnfsFactorPublicCosted_spec idealizedParams (by decide) hRSA hHyp
+  exact ⟨h1, h2, h3, h4, ops_gnfsFactorIdealized_le (toBits 2048 N)⟩
 
-/-- **Main Theorem 2 (Yield-Penalized / Honest-`Q_max` RSA-2048 Factoring Bound: `ops ≤ 2 ^ 98.7`):**
-For any RSA-2048 semiprime `N = p * q`, under the three mathematical GNFS hypotheses at the
-yield-penalized honest-`Q_max` operating point (`S_raw ≤ 1.37 × 2^93`, `initPairs ≤ 2^93 / 16`,
-`D_filt ≤ 1.84 × 10^13 ≈ 1.04 × 2^44.04`), `runGNFSFactoringCosted` recovers a secret prime factor
-`d ∈ {p, q}` of `N` in at most `2 ^ 98.7` primitive bit operations (exact cleared-exponent
-inequality `run.ops ^ 10 ≤ 2 ^ 987`). -/
+/-- **Main Theorem 2 (Yield-Penalized Public-Input RSA-2048 Bound: `ops ^ 10 ≤ 2 ^ 987`):**
+Under `GNFSYieldPenalizedHyp N`, `gnfsFactorYieldPenalized (toBits 2048 N)` recovers a prime factor
+`d ∈ {p, q}` of `N = p * q` in `(run.ops)^10 ≤ 2 ^ 987` (`run.ops ≤ 2 ^ 98.7`) primitive 1-bit gates. -/
 theorem rsa2048_factoring_yield_penalized_2_pow_98_7
     {N : Nat} (hRSA : IsRSA2048Modulus N)
-    (P : GNFSPolyPair N)
-    (mBits : Bits)
-    (S : SieveExecutionData N P)
-    (M_filt : SparseF2Matrix)
-    (kerVec : Array Bool)
-    (depRels : List (Int × Int))
-    (initY initK : Array Bits)
-    (xFactors yFactors : List (Nat × Nat))
-    (hSmooth : SmoothnessHypothesis P S ((137 * 2 ^ 93) / 100) (2 ^ 93 / 16))
-    (hFilter : FilteringCompressionHypothesis S M_filt kerVec depRels 18400000000000)
-    (h : Nat) (hh_len : depRels.length = 2 * h)
-    (hSqrt   : NontrivialSqrtHypothesis P depRels h xFactors yFactors) :
-    let run := runGNFSFactoringCosted (toBits 2048 N) mBits S M_filt initY initK
-      (encodeFactorPairs xFactors) (encodeFactorPairs yFactors)
+    (hHyp : GNFSYieldPenalizedHyp N) :
+    let run := gnfsFactorYieldPenalized (toBits 2048 N)
     let d := ofBits run.val
     1 < d ∧ d < N ∧ d ∣ N ∧
     (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
     run.ops ^ 10 ≤ 2 ^ 987 := by
-  have hsemi : ∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q := by
-    rcases hRSA.semiprime with ⟨p, q, hp, hq, _, _, _, hN⟩
-    exact ⟨p, q, hp, hq, hN⟩
-  have hgen := gnfs_factoring_symbolic_w_spec rfl rfl (rsa2048_gt_one hRSA) hRSA.upper_2048 hsemi
-    P mBits S M_filt kerVec depRels initY initK xFactors yFactors
-    ((137 * 2 ^ 93) / 100) (2 ^ 93 / 16) 18400000000000 hSmooth hFilter h hh_len
-    hSqrt.x_factors_len_le hSqrt.y_factors_len_le
-    hSqrt.x_factors_bounds hSqrt.y_factors_bounds
-    hSqrt.witness_squares hSqrt.nontrivial_ne hSqrt.nontrivial_sum
-  dsimp only at hgen ⊢
-  rcases hgen with ⟨h1, h2, h3, h4, hops⟩
-  refine ⟨h1, h2, h3, h4, ?_⟩
-  have h50 :
-      64 * (2 ^ 93 / 16) +
-      35 * ((16 * ((137 * 2 ^ 93) / 100)) / 25) +
-      ((7 * 18400000000000) / 4 + 576) * (200 * 18400000000000) +
-      14000000000000000000000000000 ≤ 50 * 2 ^ 93 := by decide
-  have hops50 : (runGNFSFactoringCosted (toBits 2048 N) mBits S M_filt initY initK
-      (encodeFactorPairs xFactors) (encodeFactorPairs yFactors)).ops ≤ 50 * 2 ^ 93 :=
-    Nat.le_trans hops h50
-  have hpow10 : (runGNFSFactoringCosted (toBits 2048 N) mBits S M_filt initY initK
-      (encodeFactorPairs xFactors) (encodeFactorPairs yFactors)).ops ^ 10 ≤ (50 * 2 ^ 93) ^ 10 :=
-    Nat.pow_le_pow_left hops50 10
-  have hcoeff : 50 ^ 10 ≤ 2 ^ 57 := by decide
-  have hgen_pow : ∀ (b t : Nat), 57 + b * 10 = t → (50 * 2 ^ b) ^ 10 ≤ 2 ^ t := by
-    intro b t ht
-    rw [Nat.mul_pow, ← Nat.pow_mul]
-    have hmul : 50 ^ 10 * 2 ^ (b * 10) ≤ 2 ^ 57 * 2 ^ (b * 10) :=
-      Nat.mul_le_mul_right _ hcoeff
-    rwa [← Nat.pow_add, ht] at hmul
-  exact Nat.le_trans hpow10 (hgen_pow 93 987 rfl)
+  obtain ⟨h1, h2, h3, h4⟩ := gnfsFactorPublicCosted_spec yieldPenalizedParams (by decide) hRSA hHyp
+  exact ⟨h1, h2, h3, h4, ops_gnfsFactorYieldPenalized_pow10_le (toBits 2048 N)⟩
 
-/-! ## 5. Two-Assumption Companion Theorem (Zero SGE / Zero `FilteringCompressionHypothesis`) -/
-
-/-- Unfiltered gate-level GNFS pipeline (`runGNFSUnfilteredW`): skips SGE completely and runs
-`(512, 256, 64)` `𝔽₂` Block Wiedemann + recursive Karatsuba `lingen` directly on the raw relation
-matrix `⟨S.rawMatrixRows.length, numCols, S.rawMatrixRows⟩`. -/
-def runGNFSUnfilteredW {N : Nat} {P : GNFSPolyPair N}
-    (w ld numCols : Nat)
-    (nBits mBits : Bits)
-    (S : SieveExecutionData N P)
-    (initY initK : Array Bits)
-    (xFactorBits yFactorBits : List (Bits × Bits)) : Costed Bits := do
-  let M_raw : SparseF2Matrix := ⟨S.rawMatrixRows.length, numCols, S.rawMatrixRows⟩
-  let _ ← selectBaseMPolyW w nBits mBits
-  let _ ← sieveRegionCosted S.initPairs S.hitStream S.cellReplayHits S.survivors
-  let _ ← bwFullLACosted 512 256 64 ld M_raw initY initK
-  let xBits ← evalModFactorProdW w 64 nBits xFactorBits
-  let yBits ← evalModFactorProdW w 64 nBits yFactorBits
-  extractFactorW w nBits xBits yBits
-
-/-- RSA-2048 unfiltered specialization (`w = 2048`, `lingenDepth = 40` since `2^40 > 7.62 × 10^11 ≥ L1`). -/
-abbrev runGNFSUnfilteredCosted {N : Nat} {P : GNFSPolyPair N} :=
-  @runGNFSUnfilteredW N P 2048 40
-
-/--Symbolic `(w, ld)` theorem for the unfiltered pipeline (zero SGE). -/
-theorem gnfs_unfiltered_symbolic_w_spec
-    {w ld numCols N : Nat} (hw : w = 2048) (hld : ld = 40)
-    (hN_gt1 : 1 < N) (hN_lt : N < 2 ^ w)
-    (hSemi : ∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q)
-    (P : GNFSPolyPair N)
-    (mBits : Bits)
-    (S : SieveExecutionData N P)
-    (initY initK : Array Bits)
-    (maxRawCells maxInitPairs maxRawDim : Nat)
-    (hSmooth : UnfilteredSmoothnessHypothesis P S numCols maxRawCells maxInitPairs maxRawDim)
-    (hSqrtFor : ∀ (depIdxs : List Nat) (h : Nat),
-      1 ≤ h → depIdxs.length = 2 * h → depIdxs.Nodup →
-      (∀ i ∈ depIdxs, i < S.relations.length) →
-      xorSumIndices numCols (S.rowParityVec numCols) depIdxs = zeroBits numCols →
-      ∃ (xFactors yFactors : List (Nat × Nat)),
-        NontrivialSqrtHypothesis P (depIdxs.map fun i => S.relations.getD i (0, 1)) h
-          xFactors yFactors) :
-    ∃ (depIdxs : List Nat) (h : Nat) (xFactors yFactors : List (Nat × Nat)),
-      1 ≤ h ∧ depIdxs.length = 2 * h ∧ depIdxs.Nodup ∧
-      (∀ i ∈ depIdxs, i < S.relations.length) ∧
-      xorSumIndices numCols (S.rowParityVec numCols) depIdxs = zeroBits numCols ∧
-      let run := runGNFSUnfilteredW w ld numCols (toBits w N) mBits S initY initK
-        (encodeFactorPairsW w 64 xFactors) (encodeFactorPairsW w 64 yFactors)
-      let d := ofBits run.val
-      1 < d ∧ d < N ∧ d ∣ N ∧
-      (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
-      run.ops ≤
-        64 * maxInitPairs +
-        35 * ((16 * maxRawCells) / 25) +
-        ((7 * maxRawDim) / 4 + 576) * (32 * maxRawDim) +
-        370000000000000000000000000000 := by
-  -- 1. Unconditionally construct an even-cardinality `𝔽₂`-kernel dependency via `exists_even_zero_xorSum`!
-  obtain ⟨depIdxs, h, hh_pos, hh_len, hnodup, hlt_cols, hxor_zero⟩ :=
-    exists_even_zero_xorSum numCols (S.rowParityVec numCols)
-  have hlt_rels : ∀ i ∈ depIdxs, i < S.relations.length := fun i hi =>
-    Nat.lt_of_lt_of_le (hlt_cols i hi) hSmooth.excess_rels
-  obtain ⟨xFactors, yFactors, hSqrt⟩ := hSqrtFor depIdxs h hh_pos hh_len hnodup hlt_rels hxor_zero
-  let depRels := depIdxs.map fun i => S.relations.getD i (0, 1)
-  have hdep_len : depRels.length = 2 * h := by simp [depRels, hh_len]
-  -- 2. Soundness of `X mod N`, `Y mod N`, and `extractFactorW`:
-  have hw_pos : 1 ≤ w := by omega
-  have hN_pos : 0 < N := by omega
-  have hvN : ofBits (toBits w N) = N := ofBits_toBits_eq hN_lt
-  have hx_b0 : ∀ be ∈ xFactors, be.1 < 2 ^ w ∧ be.2 < 2 ^ 64 := by
-    rw [hw]; exact hSqrt.x_factors_bounds
-  have hy_b0 : ∀ be ∈ yFactors, be.1 < 2 ^ w ∧ be.2 < 2 ^ 64 := by
-    rw [hw]; exact hSqrt.y_factors_bounds
-  obtain ⟨hx_map, hx_b⟩ := decode_encodeFactorPairsW w 64 xFactors hx_b0
-  obtain ⟨hy_map, hy_b⟩ := decode_encodeFactorPairsW w 64 yFactors hy_b0
-  have hx_eval := evalModFactorProdW_spec w 64 (toBits w N) (encodeFactorPairsW w 64 xFactors)
-    hw_pos (by rw [hvN]; exact hN_pos) (by rw [hvN]; exact hN_lt) hx_b
-  have hy_eval := evalModFactorProdW_spec w 64 (toBits w N) (encodeFactorPairsW w 64 yFactors)
-    hw_pos (by rw [hvN]; exact hN_pos) (by rw [hvN]; exact hN_lt) hy_b
-  dsimp only at hx_eval hy_eval
-  rw [hvN, hx_map, length_encodeFactorPairsW] at hx_eval
-  rw [hvN, hy_map, length_encodeFactorPairsW] at hy_eval
-  have hx_lt : evalNatFactorFoldMod N (1 % N) xFactors < N := hx_eval.1 ▸ hx_eval.2.1
-  have hy_lt : evalNatFactorFoldMod N (1 % N) yFactors < N := hy_eval.1 ▸ hy_eval.2.1
-  rcases hSqrt.witness_squares with ⟨U, Gamma, hrat_sq, halg_sq, hX_congr, hY_congr⟩
-  have hsq_int := gnfs_square_congruence P depRels h hdep_len U Gamma hrat_sq halg_sq
-  have hsq_nat :
-      (evalNatFactorFoldMod N (1 % N) xFactors * evalNatFactorFoldMod N (1 % N) xFactors) % N =
-      (evalNatFactorFoldMod N (1 % N) yFactors * evalNatFactorFoldMod N (1 % N) yFactors) % N :=
-    nat_sq_mod_eq_of_int_congr hN_pos hsq_int hX_congr hY_congr
-  have hx_bits :
-      (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xFactors)).val =
-      toBits w (evalNatFactorFoldMod N (1 % N) xFactors) := by
-    rw [← hx_eval.1]
-    exact bits_eq_toBits_of_length w _ (length_evalModFactorProdW w 64 _ _)
-  have hy_bits :
-      (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yFactors)).val =
-      toBits w (evalNatFactorFoldMod N (1 % N) yFactors) := by
-    rw [← hy_eval.1]
-    exact bits_eq_toBits_of_length w _ (length_evalModFactorProdW w 64 _ _)
-  have hext := extractFactorW_spec w N
-    (evalNatFactorFoldMod N (1 % N) xFactors)
-    (evalNatFactorFoldMod N (1 % N) yFactors)
-    hN_gt1 hN_lt hx_lt hy_lt hsq_nat hSqrt.nontrivial_ne hSqrt.nontrivial_sum
-  dsimp only at hext
-  rcases hext with ⟨hd_gt, hd_lt, hd_dvd, hops_ext⟩
-  rcases hSemi with ⟨p, q, hp, hq, hN_pq⟩
-  have hprime_or := semiprime_divisor_eq_prime hp hq hN_pq hd_gt hd_lt hd_dvd
-  clear hN_lt hvN hx_b0 hy_b0 hx_b hy_b
-  -- 3. Gate bounds without SGE:
-  have hops_poly_num : (selectBaseMPolyW w (toBits w N) mBits).ops ≤ 80000000 :=
-    Nat.le_trans (ops_selectBaseMPolyW_le w (toBits w N) mBits) (by subst hw; decide)
-  have hadm_le : S.admCells ≤ (16 * maxRawCells) / 25 := by
-    rw [S.admCells_eq_wheel_density]
-    exact Nat.div_le_div_right (Nat.mul_le_mul_left 16 hSmooth.raw_vol_le)
-  have hsieve_bound :
-      (sieveRegionCosted S.initPairs S.hitStream S.cellReplayHits S.survivors).ops ≤
-        64 * maxInitPairs + 35 * ((16 * maxRawCells) / 25) := by
-    have hops_s := ops_sieveRegionCosted_le S.initPairs S.hitStream S.cellReplayHits S.survivors
-    have hi := hSmooth.init_pairs_le
-    have hh := hSmooth.hits_mertens_le
-    have hrc := hSmooth.replay_cells_eq
-    have hrh := hSmooth.replay_hits_le
-    have hs := hSmooth.survivors_le
-    have hp21 : (2 : Nat) ^ 21 = 2097152 := by decide
-    rw [hp21] at hs
-    omega
-  let M_raw : SparseF2Matrix := ⟨S.rawMatrixRows.length, numCols, S.rawMatrixRows⟩
-  have hbw_bound :
-      (bwFullLACosted 512 256 64 ld M_raw initY initK).ops ≤
-        ((7 * maxRawDim) / 4 + 576) * (32 * maxRawDim) +
-        365000000000000000000000000000 := by
-    have hops_bw := ops_bwFullLA_512_256_64_le ld M_raw initY initK
-    have hnnz_max : M_raw.nnz ≤ 32 * maxRawDim :=
-      Nat.le_trans hSmooth.raw_weight_le (Nat.mul_le_mul_left 32 hSmooth.raw_dim_le)
-    have hwidth_max : (7 * M_raw.numRows) / 4 + 576 ≤ (7 * maxRawDim) / 4 + 576 :=
-      Nat.add_le_add_right (Nat.div_le_div_right (Nat.mul_le_mul_left 7 hSmooth.raw_dim_le)) 576
-    have hbw_m := Nat.mul_le_mul hwidth_max hnnz_max
-    have hlin40 : 66 * (768 * 768 * 768) * 3 ^ ld ≤ 365000000000000000000000000000 := by
-      subst hld; decide
-    omega
-  have hstep_c : 3 * (w + 1) * w + 64 * (20 * w * w + 13 * w) + 10 * w * w + 6 * w ≤ 5430000000 := by
-    subst hw; decide
-  have hinit_c : 3 * (w + 1) * w ≤ 13000000 := by
-    subst hw; decide
-  have hx_ops_num :
-      (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xFactors)).ops ≤
-        96000000000000000000000 := by
-    have hxo := hx_eval.2.2
-    have hmul_x := Nat.mul_le_mul hSqrt.x_factors_len_le hstep_c
-    have hnum_x : 13000000 + (2 ^ 44) * 5430000000 ≤ 96000000000000000000000 := by decide
-    omega
-  have hy_ops_num :
-      (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yFactors)).ops ≤
-        96000000000000000000000 := by
-    have hyo := hy_eval.2.2
-    have hmul_y := Nat.mul_le_mul hSqrt.y_factors_len_le hstep_c
-    have hnum_y : 13000000 + (2 ^ 44) * 5430000000 ≤ 96000000000000000000000 := by decide
-    omega
-  have hext_num :
-      (extractFactorW w (toBits w N)
-        (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xFactors)).val
-        (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yFactors)).val).ops ≤
-        52000000000 := by
-    rw [hx_bits, hy_bits]
-    exact Nat.le_trans hops_ext (by subst hw; decide)
-  have hval_u :
-      (runGNFSUnfilteredW w ld numCols (toBits w N) mBits S initY initK
-        (encodeFactorPairsW w 64 xFactors) (encodeFactorPairsW w 64 yFactors)).val =
-      (extractFactorW w (toBits w N)
-        (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xFactors)).val
-        (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yFactors)).val).val := rfl
-  have hops_u :
-      (runGNFSUnfilteredW w ld numCols (toBits w N) mBits S initY initK
-        (encodeFactorPairsW w 64 xFactors) (encodeFactorPairsW w 64 yFactors)).ops =
-      (selectBaseMPolyW w (toBits w N) mBits).ops +
-      ((sieveRegionCosted S.initPairs S.hitStream S.cellReplayHits S.survivors).ops +
-       ((bwFullLACosted 512 256 64 ld M_raw initY initK).ops +
-        ((evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xFactors)).ops +
-         ((evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yFactors)).ops +
-          (extractFactorW w (toBits w N)
-            (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 xFactors)).val
-            (evalModFactorProdW w 64 (toBits w N) (encodeFactorPairsW w 64 yFactors)).val).ops)))) := rfl
-  refine ⟨depIdxs, h, xFactors, yFactors, hh_pos, hh_len, hnodup, hlt_rels, hxor_zero, ?_⟩
-  dsimp only
-  rw [hval_u, hx_bits, hy_bits, hops_u]
-  refine ⟨hd_gt, hd_lt, hd_dvd, ⟨p, q, hp, hq, hN_pq, hprime_or⟩, ?_⟩
-  omega
-
-/-- **Companion Theorem 3 (SGE-Free / Two-Assumption RSA-2048 Bound: `ops ≤ 2 ^ 101`):**
-Drops `FilteringCompressionHypothesis` completely! Under **only**:
-1. `UnfilteredSmoothnessHypothesis` at `ℓ = 51` (`S_raw ≤ 5.43 × 2^93`, `D_raw ≤ 1.3 × 10^14`,
-   `numCols + 2 ≤ S.relations.length`, unfiltered row weight `≤ 32`), and
-2. `NontrivialSqrtHypothesis` on the **unconditionally proved** even-cardinality `𝔽₂`-kernel
-   dependency of `S.rawMatrixRows` (`S.rowParityVec numCols`),
-`runGNFSUnfilteredCosted` recovers a secret prime factor `d ∈ {p, q}` of `N = p * q` in at most
-`2 ^ 101` primitive full-adder / Boolean bit operations (~2.1 bits above `2^98.7`). -/
+/-- **Companion Theorem 3 (SGE-Free / Unfiltered Public-Input RSA-2048 Bound: `ops ≤ 2 ^ 101`):**
+Under `GNFSUnfilteredHyp N` (`useSGE = false`), `gnfsFactorUnfiltered (toBits 2048 N)` recovers a
+prime factor `d ∈ {p, q}` of `N = p * q` in at most `2 ^ 101` primitive 1-bit gates. -/
 theorem rsa2048_factoring_unfiltered_2_pow_101
-    {N numCols : Nat} (hRSA : IsRSA2048Modulus N)
-    (P : GNFSPolyPair N)
-    (mBits : Bits)
-    (S : SieveExecutionData N P)
-    (initY initK : Array Bits)
-    (hSmooth : UnfilteredSmoothnessHypothesis P S numCols
-      ((543 * 2 ^ 93) / 100) (2 ^ 93 / 64) 130000000000000)
-    (hSqrtFor : ∀ (depIdxs : List Nat) (h : Nat),
-      1 ≤ h → depIdxs.length = 2 * h → depIdxs.Nodup →
-      (∀ i ∈ depIdxs, i < S.relations.length) →
-      xorSumIndices numCols (S.rowParityVec numCols) depIdxs = zeroBits numCols →
-      ∃ (xFactors yFactors : List (Nat × Nat)),
-        NontrivialSqrtHypothesis P (depIdxs.map fun i => S.relations.getD i (0, 1)) h
-          xFactors yFactors) :
-    ∃ (depIdxs : List Nat) (h : Nat) (xFactors yFactors : List (Nat × Nat)),
-      1 ≤ h ∧ depIdxs.length = 2 * h ∧ depIdxs.Nodup ∧
-      (∀ i ∈ depIdxs, i < S.relations.length) ∧
-      xorSumIndices numCols (S.rowParityVec numCols) depIdxs = zeroBits numCols ∧
-      let run := runGNFSUnfilteredCosted numCols (toBits 2048 N) mBits S initY initK
-        (encodeFactorPairs xFactors) (encodeFactorPairs yFactors)
-      let d := ofBits run.val
-      1 < d ∧ d < N ∧ d ∣ N ∧
-      (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
-      run.ops ≤ 2 ^ 101 := by
-  have hsemi : ∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q := by
-    rcases hRSA.semiprime with ⟨p, q, hp, hq, _, _, _, hN⟩
-    exact ⟨p, q, hp, hq, hN⟩
-  obtain ⟨depIdxs, h, xFactors, yFactors, hh_pos, hh_len, hnodup, hlt_rels, hxor, hres⟩ :=
-    gnfs_unfiltered_symbolic_w_spec rfl rfl (rsa2048_gt_one hRSA) hRSA.upper_2048 hsemi
-      P mBits S initY initK
-      ((543 * 2 ^ 93) / 100) (2 ^ 93 / 64) 130000000000000 hSmooth hSqrtFor
-  dsimp only at hres
-  rcases hres with ⟨h1, h2, h3, h4, hops⟩
-  refine ⟨depIdxs, h, xFactors, yFactors, hh_pos, hh_len, hnodup, hlt_rels, hxor, h1, h2, h3, h4,
-    Nat.le_trans hops ?_⟩
-  decide
-
--- Kernel axiom audit:
-#print axioms rsa2048_factoring_idealized_2_pow_98
-#print axioms rsa2048_factoring_yield_penalized_2_pow_98_7
-#print axioms rsa2048_factoring_unfiltered_2_pow_101
+    {N : Nat} (hRSA : IsRSA2048Modulus N)
+    (hHyp : GNFSUnfilteredHyp N) :
+    let run := gnfsFactorUnfiltered (toBits 2048 N)
+    let d := ofBits run.val
+    1 < d ∧ d < N ∧ d ∣ N ∧
+    (∃ p q : Nat, IsPrime p ∧ IsPrime q ∧ N = p * q ∧ (d = p ∨ d = q)) ∧
+    run.ops ≤ 2 ^ 101 := by
+  obtain ⟨h1, h2, h3, h4⟩ := gnfsFactorPublicCosted_spec unfilteredParams (by decide) hRSA hHyp
+  exact ⟨h1, h2, h3, h4, ops_gnfsFactorUnfiltered_le (toBits 2048 N)⟩
 
 end V3.MainTheorem
